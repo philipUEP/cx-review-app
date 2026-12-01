@@ -36,6 +36,12 @@ Routes
                     pre-selected when one was prescribed), or replace with a code the
                     reviewer types herself — new codes are approved on the spot
   /quality          the weekly 45-row random check: record a call per row
+  /passport         proposed product associations: confirm / change / reject, in
+                    bulk where the confidence is high; the confirmed rows are
+                    exported at /passport.csv. Reads and writes ONLY
+                    passport_proposals in this database — the import into
+                    AmzManager is a separate, confirmed write path
+  /passport.csv     confirmed associations only, the import file
   /export.csv       the current filter as CSV (?text=1 adds the review text)
   /login            branded sign-in form (email + password), sets a signed cookie
   /logout           clears the session cookie
@@ -868,7 +874,8 @@ def page(title, body, active="", msg="", err=False, ctx=None):
         return f'<a href="{u}" class="snav{" on" if active == u else ""}">{n}</a>'
     nav = "".join(link(u, n) for u, n in
                    [("/", "Overview"), ("/reviews", "Reviews"), ("/codes", "New codes"),
-                    ("/quality", "Quality"), ("/monthly", "Monthly"), ("/rules", "Rules")])
+                    ("/quality", "Quality"), ("/passport", "Products"), ("/monthly", "Monthly"),
+                    ("/rules", "Rules")])
     flash = f'<div class="flash{" err" if err else ""}">{esc(msg)}</div>' if msg else ""
     who_html = ""
     if who:
@@ -5095,6 +5102,421 @@ weekly sample; these are graded here.</p>"""
     return page("Label rules", body, "/rules", msg, ctx=ctx)
 
 
+# ---------------------------------------------------------------- passport
+# Product associations: the AI proposes which internal business product each
+# unsassociated Amazon listing belongs to. A person confirms here; the confirmed
+# rows are exported and imported by whoever owns the AmzManager write path. This
+# page NEVER writes to AmzManager — it only moves rows in passport_proposals.
+#
+# The catalogue the Change picker lists (703 business products, and the country
+# codes) is mirrored into the app DB by passport_propose.py. The app must not
+# open a connection to the source database, so the picker reads the mirror.
+
+PASSPORT_PAGE = 100          # rows per page, well under the 1,000 limit
+PASSPORT_HIGH = 0.90         # the threshold the queue treats as "high confidence"
+PASSPORT_STATUS = ("pending", "confirmed", "rejected")
+
+PASSPORT_CSS = """
+.pfbulk{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 12px}
+.pfbulk .meta{color:var(--mut);font-size:12.5px}
+.pfact{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.pfact form{display:inline;margin:0}
+.pfact button{padding:4px 9px;font-size:12px}
+td.pfttl{max-width:340px}
+td.pfprod{max-width:250px}
+td.pfreason{max-width:200px}
+.pchg{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0;padding:4px 0 8px}
+.pchg select{min-width:300px;max-width:100%}
+.pchg .cfbar{flex:1 1 100%;margin:0 0 2px}
+tr.pchgrow td{background:#fafafc;padding:12px 14px}
+tr.pchgrow:hover td{background:#fafafc}
+"""
+
+
+PASSPORT_FILTER_JS = """<script>
+// Type-to-find for the product picker. Same shape as cxCodeFilter on /reviews,
+// but a product option's VALUE is its id, so the match has to read the label
+// ('SC-B — Seat Cushion Black'), not the value. The placeholder (empty value) is
+// never hidden or counted.
+function cxProdFilter(inp) {
+  var sel = document.getElementById(inp.getAttribute('data-target'));
+  if (!sel) return;
+  var q = (inp.value || '').trim().toLowerCase(), shown = 0, total = 0;
+  for (var i = 0; i < sel.options.length; i++) {
+    var o = sel.options[i];
+    if (!o.value) continue;
+    total++;
+    var hit = !q || (o.textContent || '').toLowerCase().indexOf(q) !== -1;
+    var keep = hit || o.selected;
+    o.hidden = !keep;
+    o.disabled = !keep;
+    if (keep) shown++;
+  }
+  var c = document.getElementById(inp.getAttribute('data-for'));
+  if (c) c.textContent = 'showing ' + shown + ' of ' + total;
+}
+</script>"""
+
+
+def passport_where(q, alias="p"):
+    """One WHERE builder for the page, its count and its pager."""
+    where, args = [], []
+    term = (q.get("q") or "").strip()
+    if term:
+        like = "%" + term + "%"
+        where.append(f"({alias}.asin LIKE %s OR {alias}.sku LIKE %s OR {alias}.title LIKE %s)")
+        args += [like, like, like]
+    conf = (q.get("conf") or "").strip()
+    if conf == "high":
+        where.append(f"{alias}.confidence >= %s")
+        args.append(PASSPORT_HIGH)
+    elif conf == "low":
+        where.append(f"({alias}.confidence < %s OR {alias}.confidence IS NULL)")
+        args.append(PASSPORT_HIGH)
+    status = (q.get("status") or "pending").strip()
+    if status not in PASSPORT_STATUS + ("all",):
+        status = "pending"
+    if status in PASSPORT_STATUS:
+        where.append(f"{alias}.status = %s")
+        args.append(status)
+    return ("WHERE " + " AND ".join(where)) if where else "", args
+
+
+def passport_products(cur):
+    """The Change picker's universe: every business product, by code."""
+    cur.execute("""SELECT id, short_name, name, parent_short
+                     FROM passport_products ORDER BY short_name, name""")
+    return cur.fetchall()
+
+
+def passport_countries(cur):
+    cur.execute("SELECT id, code FROM passport_countries")
+    return {int(r["id"]): (r["code"] or "").upper() for r in cur.fetchall()}
+
+
+def passport_return(q):
+    """The filters to come back to after a POST. Never a path, only a query."""
+    keep = {k: v for k, v in q.items() if k not in ("change", "msg", "err")}
+    return qstr(keep)
+
+
+def p_passport(cur, q, msg="", ctx=None):
+    status = (q.get("status") or "pending").strip()
+    if status not in PASSPORT_STATUS + ("all",):
+        status = "pending"
+    conf = (q.get("conf") or "").strip()
+    term = (q.get("q") or "").strip()
+    try:
+        pg = max(1, int(q.get("page") or 1))
+    except ValueError:
+        pg = 1
+
+    # The four cards describe the whole queue, not the current filter: they are
+    # the answer to "where does this stand", and a card that moved every time a
+    # search box changed would stop answering it.
+    cur.execute("""SELECT COUNT(*) total,
+                          COALESCE(SUM(status='pending'),0) pending,
+                          COALESCE(SUM(status='pending' AND confidence >= %s),0) high,
+                          COALESCE(SUM(status='confirmed'),0) confirmed,
+                          COALESCE(SUM(status='rejected'),0) rejected
+                     FROM passport_proposals""", (PASSPORT_HIGH,))
+    c = cur.fetchone()
+
+    w, args = passport_where(q)
+    cur.execute(f"SELECT COUNT(*) n FROM passport_proposals p {w}", args)
+    n_match = int(cur.fetchone()["n"] or 0)
+    pages = max(1, (n_match + PASSPORT_PAGE - 1) // PASSPORT_PAGE)
+    pg = min(pg, pages)
+    off = (pg - 1) * PASSPORT_PAGE
+    cur.execute(f"""SELECT p.id, p.catalog_item_id, p.asin, p.sku, p.title, p.country_id,
+                           p.proposed_product_id, p.proposed_short, p.proposed_name,
+                           p.parent_short, p.confidence, p.reason, p.status,
+                           p.chosen_product_id, p.decided_by, p.decided_at,
+                           ch.short_name AS chosen_short, ch.name AS chosen_name,
+                           ch.parent_short AS chosen_parent
+                      FROM passport_proposals p
+                      LEFT JOIN passport_products ch ON ch.id = p.chosen_product_id
+                      {w}
+                     ORDER BY p.confidence DESC, p.catalog_item_id
+                     LIMIT %s OFFSET %s""", args + [PASSPORT_PAGE, off])
+    rows = cur.fetchall()
+
+    countries = passport_countries(cur)
+    prods = passport_products(cur)
+    prod_opt = "".join(
+        f'<option value="{r["id"]}">{esc((r["short_name"] or "").strip())} — '
+        f'{esc((r["name"] or "").strip())}</option>'
+        for r in prods)
+
+    ret = passport_return(q)
+    ret_hidden = f'<input type="hidden" name="ret" value="{esc(ret)}">'
+    change_for = (q.get("change") or "").strip()
+    high_ids = [str(r["id"]) for r in rows
+                if r["status"] == "pending" and float(r["confidence"] or 0) >= PASSPORT_HIGH]
+
+    def row_html(r):
+        cid = int(r["id"])
+        conf_v = float(r["confidence"] or 0)
+        badge = (f'<span class="pill ok">{conf_v:.2f}</span>' if conf_v >= PASSPORT_HIGH
+                 else f'<span class="pill new">{conf_v:.2f}</span>')
+        cc = countries.get(int(r["country_id"] or 0), str(r["country_id"] or "—")).upper()
+        title = (r["title"] or "").strip()
+        product = " ".join(x for x in [(r["proposed_short"] or "").strip(),
+                                       (r["proposed_name"] or "").strip()] if x) or "—"
+        parent = (r["parent_short"] or "").strip()
+        # A confirmed row carries the product that was DECIDED, not the one the AI
+        # guessed: after a Change those differ, and showing the proposal would
+        # misreport what is going to be imported.
+        changed = (r["status"] == "confirmed" and r.get("chosen_short")
+                   and r["chosen_product_id"] != r["proposed_product_id"])
+        if changed:
+            product = " ".join(x for x in [(r["chosen_short"] or "").strip(),
+                                           (r["chosen_name"] or "").strip()] if x) or "—"
+            parent = (r.get("chosen_parent") or "").strip()
+        if r["status"] == "pending":
+            agree = (f'<form method="post" action="/passport/decide">{ret_hidden}'
+                     f'<input type="hidden" name="action" value="confirm">'
+                     f'<input type="hidden" name="catalog_item_id" value="{r["catalog_item_id"]}">'
+                     f'<button class="primary" title="Confirm this association">Agree</button></form>')
+            reject = (f'<form method="post" action="/passport/decide">{ret_hidden}'
+                      f'<input type="hidden" name="action" value="reject">'
+                      f'<input type="hidden" name="catalog_item_id" value="{r["catalog_item_id"]}">'
+                      f'<button class="danger" title="Reject this proposal">Reject</button></form>')
+        else:
+            agree = reject = ""
+        chg = (f'<a class="lnk" href="/passport?{esc(qstr(q, change=cid))}" '
+               f'title="Change the product for this proposal">Change</a>')
+        tr = f"""<tr>
+  <td>{'<input type="checkbox" form="pfbulk" name="sel" value="' + str(cid) + '" aria-label="Select this proposal">' if r["status"] == "pending" else ''}</td>
+  <td>{amz_asin(r["asin"], title)}</td>
+  <td class="mono">{esc((r["sku"] or "").strip()) or "—"}</td>
+  <td class="pfttl"><div class="title" title="{esc(title)}">{esc(short_title(title, 80)) or "—"}</div></td>
+  <td class="mono">{esc(cc)}</td>
+  <td class="pfprod"><div class="prod">{esc(product)}</div>{
+      ('<div class="meta">Parent ' + esc(parent) + '</div>') if parent else ''}{
+      ('<div class="meta">changed from ' + esc((r["proposed_short"] or "").strip()) + '</div>') if changed else ''}</td>
+  <td>{badge}</td>
+  <td class="pfreason"><div class="meta">{esc(r["reason"] or "")}</div></td>
+  <td><div class="pfact">{agree}{reject}{chg}</div></td>
+</tr>"""
+        if change_for and change_for == str(cid):
+            sel_id, cnt_id = f"psel{cid}", f"pcnt{cid}"
+            tr += f"""<tr class="pchgrow"><td colspan="9">
+<form class="pchg" method="post" action="/passport/decide">{ret_hidden}
+  <input type="hidden" name="action" value="change">
+  <input type="hidden" name="catalog_item_id" value="{r["catalog_item_id"]}">
+  <div class="cfbar">
+    <input type="text" placeholder="type to find a product — code or name"
+      aria-label="Filter the product list" oninput="cxProdFilter(this)"
+      data-target="{sel_id}" data-for="{cnt_id}">
+    <span class="cfcount" id="{cnt_id}">showing {len(prods)} of {len(prods)}</span>
+  </div>
+  <select id="{sel_id}" name="chosen_product_id" aria-label="Business product">
+    <option value="">choose a product…</option>{prod_opt}
+  </select>
+  <button class="primary">Apply change</button>
+  <a href="/passport?{esc(qstr(q, change=''))}">cancel</a>
+</form></td></tr>"""
+        return tr
+
+    trs = "".join(row_html(r) for r in rows)
+
+    # Bulk: every visible high-confidence proposal rides along as a hidden id, so
+    # the "all high" button needs no JavaScript — it is one POST of the ids that
+    # were on screen when the button was drawn.
+    bulk_ids = "".join(f'<input type="hidden" name="ids" value="{i}">' for i in high_ids)
+    bulk_dis = "" if high_ids else " disabled"
+    bulk = f"""<form id="pfbulk" method="post" action="/passport/decide">
+  <input type="hidden" name="action" value="confirm">{ret_hidden}{bulk_ids}
+</form>
+<div class="pfbulk">
+  <button form="pfbulk" class="primary" name="scope" value="high"{bulk_dis}>Confirm all {len(high_ids)} high confidence on this page</button>
+  <button form="pfbulk" name="scope" value="selected">Confirm selected</button>
+  <span class="meta">Tick rows and press Confirm selected, or confirm every ≥{PASSPORT_HIGH:.2f} row on this page at once.
+  Nothing here writes to AmzManager.</span>
+</div>"""
+
+    def opt(v, label, cur_v):
+        return f'<option value="{v}"{" selected" if cur_v == v else ""}>{label}</option>'
+
+    filters = f"""<form class="filters" method="get" action="/passport">
+  <div class="frow">
+    <div class="fq"><label for="pq">Search ASIN, SKU or title</label>
+      <input id="pq" name="q" value="{esc(term)}" placeholder="e.g. B086PSZDHF or SC-B"
+        title="Matches the ASIN, the SKU or any part of the listing title"></div>
+    <div><label for="pconf">Confidence</label><select id="pconf" name="conf">
+      {opt("", "All", conf)}{opt("high", "High ≥ 0.90", conf)}{opt("low", "Needs a check &lt; 0.90", conf)}
+    </select></div>
+    <div><label for="pstat">Status</label><select id="pstat" name="status">
+      {opt("pending", "Pending", status)}{opt("confirmed", "Confirmed", status)}
+      {opt("rejected", "Rejected", status)}{opt("all", "All", status)}
+    </select></div>
+    <div><button class="primary">Filter</button></div>
+    <div><a href="/passport">clear</a></div>
+  </div>
+</form>"""
+
+    shown = f"<b>{n_match:,}</b> proposal{'s' if n_match != 1 else ''}"
+    scope = []
+    if term:
+        scope.append(f"matching “{esc(term)}”")
+    if conf == "high":
+        scope.append("high confidence")
+    elif conf == "low":
+        scope.append("needs a check")
+    scope_txt = (" — " + ", ".join(scope)) if scope else ""
+
+    body = f"""<h1>Product associations</h1>
+<p class="sub">The AI proposes which internal product each Amazon listing belongs to; a person
+confirms before anything is imported. Every decision is recorded against your login.
+<b>Nothing on this page is written to AmzManager</b> — it only moves rows in the review queue,
+and the <a href="/passport.csv">confirmed export</a> is the file that will be imported once the
+write path is confirmed.</p>
+<div class="grid">
+  <div class="kpi"><div class="n">{int(c["pending"] or 0):,}</div><div class="l">Pending</div>
+    <div class="d">waiting for a person</div></div>
+  <div class="kpi"><div class="n">{int(c["high"] or 0):,}</div><div class="l">High confidence</div>
+    <div class="d">≥ {PASSPORT_HIGH:.2f} and still pending</div></div>
+  <div class="kpi"><div class="n">{int(c["confirmed"] or 0):,}</div><div class="l">Confirmed</div>
+    <div class="d">in the export</div></div>
+  <div class="kpi"><div class="n">{int(c["rejected"] or 0):,}</div><div class="l">Rejected</div>
+    <div class="d">not imported</div></div>
+</div>
+{filters}
+<p class="sub">{shown}{scope_txt} · page {pg} of {pages}
+  · <a href="/passport.csv">download confirmed CSV</a></p>
+{bulk}
+<div class="card"><table><thead><tr><th></th><th>ASIN</th><th>SKU</th><th>Title</th>
+<th>Country</th><th>Proposed product</th><th>Confidence</th><th>Why</th><th>Actions</th></tr></thead>
+<tbody>{trs or '<tr><td colspan="9" class="empty">Nothing matches those filters.</td></tr>'}</tbody></table></div>
+<div class="pager">{f'<a href="/passport?{esc(qstr(q, page=pg-1))}">← previous</a>' if pg > 1 else ''}
+  <span class="sp">page {pg} of {pages}</span>
+  {f'<a href="/passport?{esc(qstr(q, page=pg+1))}">next →</a>' if pg < pages else ''}</div>"""
+    ctx = dict(ctx or {})
+    ctx["css"] = ctx.get("css", "") + PASSPORT_CSS
+    ctx["scripts"] = ctx.get("scripts", "") + PASSPORT_FILTER_JS
+    return page("Product associations", body, "/passport", msg, ctx=ctx)
+
+
+def do_passport(cur, f, who):
+    """Confirm / change / reject. Only passport_proposals is touched."""
+    one = lambda k: (f.get(k) or [""])[0].strip()
+    act = one("action")
+    by = (who or {}).get("name") or ""
+    if not by:
+        by = f"uid {(who or {}).get('uid')}" if (who or {}).get("uid") else "unattributed"
+
+    def ids_of(key):
+        out = []
+        for x in f.get(key) or []:
+            x = (x or "").strip()
+            if x.isdigit() and int(x) not in out:
+                out.append(int(x))
+        return out
+
+    if act == "confirm":
+        scope = one("scope")
+        if scope == "high":
+            ids = ids_of("ids")
+            if not ids:
+                return "There were no high-confidence proposals on that page to confirm.", True
+            ph = ",".join(["%s"] * len(ids))
+            cur.execute(f"""UPDATE passport_proposals
+                               SET status='confirmed',
+                                   chosen_product_id=COALESCE(chosen_product_id, proposed_product_id),
+                                   decided_by=%s, decided_at=NOW()
+                             WHERE id IN ({ph}) AND status='pending' AND confidence >= %s""",
+                        [by] + ids + [PASSPORT_HIGH])
+        elif scope == "selected":
+            ids = ids_of("sel")
+            if not ids:
+                return "Tick at least one row, or use “Confirm all high confidence on this page”.", True
+            ph = ",".join(["%s"] * len(ids))
+            cur.execute(f"""UPDATE passport_proposals
+                               SET status='confirmed',
+                                   chosen_product_id=COALESCE(chosen_product_id, proposed_product_id),
+                                   decided_by=%s, decided_at=NOW()
+                             WHERE id IN ({ph}) AND status='pending'""",
+                        [by] + ids)
+        else:
+            # The row's own Agree button: confirm exactly that proposal.
+            ids = ids_of("catalog_item_id")
+            if not ids:
+                return "Bad request.", True
+            cur.execute("""UPDATE passport_proposals
+                              SET status='confirmed',
+                                  chosen_product_id=COALESCE(chosen_product_id, proposed_product_id),
+                                  decided_by=%s, decided_at=NOW()
+                            WHERE catalog_item_id=%s AND status='pending'""",
+                        (by, ids[0]))
+        n = max(cur.rowcount, 0)
+        if not n:
+            return "Nothing changed — that proposal was already decided.", True
+        return f"Confirmed {n} proposal{'s' if n != 1 else ''}.", False
+
+    if act == "reject":
+        ids = ids_of("catalog_item_id")
+        if not ids:
+            return "Bad request.", True
+        cur.execute("""UPDATE passport_proposals
+                          SET status='rejected', chosen_product_id=NULL,
+                              decided_by=%s, decided_at=NOW()
+                        WHERE catalog_item_id=%s AND status='pending'""",
+                    (by, ids[0]))
+        if not cur.rowcount:
+            return "Nothing changed — that proposal was already decided.", True
+        return "Rejected 1 proposal. It will not be imported.", False
+
+    if act == "change":
+        ids = ids_of("catalog_item_id")
+        pid = one("chosen_product_id")
+        if not ids or not pid.isdigit():
+            return "Choose a product before applying the change.", True
+        cur.execute("SELECT short_name, name FROM passport_products WHERE id=%s", (int(pid),))
+        prod = cur.fetchone()
+        if not prod:
+            return "That product is not in the catalogue — nothing changed.", True
+        cur.execute("""UPDATE passport_proposals
+                          SET status='confirmed', chosen_product_id=%s,
+                              decided_by=%s, decided_at=NOW()
+                        WHERE catalog_item_id=%s""",
+                    (int(pid), by, ids[0]))
+        if not cur.rowcount:
+            return "No such proposal.", True
+        label = " ".join(x for x in [(prod["short_name"] or "").strip(),
+                                     (prod["name"] or "").strip()] if x)
+        return f"Confirmed 1 proposal as {label}.", False
+
+    return "Unknown action.", True
+
+
+PASSPORT_CSV_COLS = ["catalog_item_id", "asin", "sku", "country_id", "product_code",
+                     "product_name", "parent_code", "decided_by", "decided_at"]
+
+
+def passport_csv(cur):
+    """Confirmed rows only — the import file. Plain UTF-8, no BOM: this is read
+    by an importer, not opened in Excel by hand."""
+    cur.execute("""SELECT p.catalog_item_id, p.asin, p.sku, p.country_id,
+                          COALESCE(cp.short_name, p.proposed_short) product_code,
+                          COALESCE(cp.name, p.proposed_name) product_name,
+                          COALESCE(cp.parent_short, p.parent_short) parent_code,
+                          p.decided_by,
+                          DATE_FORMAT(p.decided_at, '%Y-%m-%d %H:%i:%S') decided_at
+                     FROM passport_proposals p
+                     LEFT JOIN passport_products cp
+                            ON cp.id = COALESCE(p.chosen_product_id, p.proposed_product_id)
+                    WHERE p.status='confirmed'
+                    ORDER BY p.decided_at, p.catalog_item_id""")
+    buf = io.StringIO()
+    wtr = csv.writer(buf)
+    wtr.writerow(PASSPORT_CSV_COLS)
+    for r in cur.fetchall():
+        wtr.writerow([r.get(c) if r.get(c) is not None else "" for c in PASSPORT_CSV_COLS])
+    return (buf.getvalue().encode("utf-8"), "text/csv",
+            f"attachment; filename=passport-confirmed-{date.today().isoformat()}.csv")
+
+
 # ---------------------------------------------------------------- export
 
 EXPORT_COLS = ["review_id", "review_date", "month", "product_family", "product", "parent", "sku",
@@ -5441,6 +5863,19 @@ def app(environ, start_response):
             m, e = do_quality(cur, environ, who)
             return redirect(start_response, "/quality", m, e)
 
+        if method == "POST" and path == "/passport/decide":
+            f = parse_form_multi(environ)
+            m, e = do_passport(cur, f, who)
+            ret = (f.get("ret") or [""])[0].strip().lstrip("?")
+            return redirect(start_response, "/passport" + (("?" + ret) if ret else ""), m, e)
+
+        if path == "/passport.csv":
+            body, ctype, disp = passport_csv(cur)
+            start_response("200 OK", [("Content-Type", ctype), ("Content-Disposition", disp),
+                                      ("Cache-Control", "no-store"),
+                                      ("Content-Length", str(len(body)))])
+            return [body]
+
         if path == "/export.csv":
             body, ctype, disp = export_csv(cur, q)
             start_response("200 OK", [("Content-Type", ctype), ("Content-Disposition", disp)])
@@ -5470,6 +5905,8 @@ def app(environ, start_response):
             html = p_codes(cur, q, msg, ctx, err)
         elif path == "/quality":
             html = p_quality(cur, q, msg, ctx)
+        elif path == "/passport":
+            html = p_passport(cur, q, msg, ctx)
         elif path == "/monthly":
             html = p_monthly(cur, q, msg, ctx)
         elif path == "/rules":
