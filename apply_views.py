@@ -353,8 +353,12 @@ SELECT m.sku,
        -- booked 54 refunds, so an unguarded ratio printed 2700% beside rows that
        -- are ordinary levels. A rate is quoted only at >= 100 orders; below that
        -- the flags say so and the app prints the denominator instead.
+       -- An unfinished month is withheld too: refunds arrive after the order, so
+       -- the first days of a month book refunds against last month's sales and
+       -- EC-KPW printed 107.6% on 2026-12. The month has to be closed to quote it.
        CASE WHEN s.orders >= {RATE_FLOOR} THEN 1 ELSE 0 END AS rate_quotable,
-       CASE WHEN s.orders_us >= {RATE_FLOOR} THEN 1 ELSE 0 END AS refund_rate_quotable,
+       CASE WHEN s.orders_us >= {RATE_FLOOR}
+              AND m.month < SUBSTRING(CURDATE(), 1, 7) THEN 1 ELSE 0 END AS refund_rate_quotable,
        ROUND(s.refunds * 100.0 / NULLIF(s.orders, 0), 2) AS refund_rate_pct,
        -- The feed only populates refunds for US and CA (US 8.4%, CA 9.5%,
        -- every EU marketplace ~0.2% in 2026), so refund_rate_pct divides a
@@ -363,6 +367,7 @@ SELECT m.sku,
        -- NULL below the floor: 54/2 is not a 2700% return rate, and a pivot that
        -- averages it would report a number nobody measured.
        CASE WHEN s.orders_us >= {RATE_FLOOR}
+            AND m.month < SUBSTRING(CURDATE(), 1, 7)
             THEN ROUND(s.refunds_us * 100.0 / NULLIF(s.orders_us, 0), 2)
             ELSE NULL END                         AS refund_rate_us_pct,
        s.orders_us,
@@ -446,8 +451,10 @@ SELECT m.sku,
        ROUND(m.n_complaints * 100.0  / NULLIF(s.orders, 0), 2) AS complaints_per_100_orders,
        ROUND(m.n_complaints * 1000.0 / NULLIF(s.units, 0), 2)  AS complaints_per_1000_units,
        CASE WHEN s.orders >= {RATE_FLOOR} THEN 1 ELSE 0 END    AS rate_quotable,
-       CASE WHEN s.orders_us >= {RATE_FLOOR} THEN 1 ELSE 0 END AS refund_rate_quotable,
        CASE WHEN s.orders_us >= {RATE_FLOOR}
+              AND m.month < SUBSTRING(CURDATE(), 1, 7) THEN 1 ELSE 0 END AS refund_rate_quotable,
+       CASE WHEN s.orders_us >= {RATE_FLOOR}
+            AND m.month < SUBSTRING(CURDATE(), 1, 7)
             THEN ROUND(s.refunds_us * 100.0 / NULLIF(s.orders_us, 0), 2)
             ELSE NULL END                                     AS refund_rate_us_pct,
        CASE WHEN s.sku IS NULL THEN 0 ELSE 1 END              AS has_sales
