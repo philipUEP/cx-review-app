@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Propose product associations for unassociated catalog items.
 
+Rule from Chadia (2026-12-09): a bundle is its own product. A listing whose title
+names two products (e.g. "Mattress Protector with Pillow Protector") maps to the
+bundle SKU, never to either component. So a multi-product title is resolved by
+composing its parts ("MP-K" + "PP-K" -> "MP-K&PP-K"); when that bundle does not
+exist the proposal names the product that has to be created first, instead of
+guessing one of the components.
+
 Reads the amzmanager replica (read-only) and writes proposals to the app DB.
 Nothing is written to AmzManager. A person confirms or rejects each proposal
 in the app; only confirmed rows are exported for import.
@@ -14,12 +21,31 @@ import pymysql
 from collections import defaultdict
 
 STOP = {"everlasting", "comfort", "the", "with", "and", "for", "of", "a", "set", "pack",
-        "new", "upgraded", "prof", "professional", "size"}
+        "new", "upgraded", "prof", "professional", "size", "bundle", "piece"}
 SIZE = {"twin", "twinxl", "full", "queen", "king", "calking", "cal", "small", "medium",
-        "large", "xl", "xlarge", "mini", "tall", "short", "wide", "narrow", "long"}
+        "large", "xl", "xlarge", "mini", "tall", "short", "wide", "narrow", "long",
+        "single", "double"}
 COLOR = {"black", "white", "blue", "gray", "grey", "red", "navy", "beige", "brown",
-         "green", "pink", "purple", "silver", "clear", "tan", "teal"}
+         "green", "pink", "purple", "silver", "clear", "tan", "teal", "mint", "sky"}
 CHANNEL = {"FBA", "FBM", "AMZ", "AMZN", "US", "CA", "UK", "DE", "EU", "MF", "PO"}
+
+# title phrase -> the family code its products carry. A title naming two of these
+# is a bundle listing, and Chadia's rule applies: its own product, not a component.
+FAMILY = [
+    ("mattress protector", "MP"),
+    ("pillow protector", "PP"),
+    ("seat cushion", "SC"),
+    ("back cushion", "BC"),
+    ("lumbar support pillow", "BC"),
+    ("lumbar cushion", "BC"),
+    ("knee pillow", "KP"),
+    ("draft stopper", "DDS"),
+    ("travel umbrella", "RTU"),
+    ("golf umbrella", "GU"),
+    ("flat umbrella", "RFU"),
+    ("folding chair", "EFC"),
+    ("bed wedge", "BW"),
+]
 
 
 def toks(s):
@@ -31,6 +57,22 @@ def variants(s):
     s = unicodedata.normalize("NFKD", (s or "")).encode("ascii", "ignore").decode().lower()
     t = set(re.findall(r"[a-z0-9]+", s))
     return (t & SIZE) | (t & COLOR)
+
+
+def fams(title):
+    """Families named in the title, in order, deduplicated.
+
+    Only phrases near the start count. Amazon titles put the product name first and
+    the rest is feature copy, so "Back Cushion for Office Chair ... Car Seat Cushion"
+    is one product, not a bundle. A real bundle names both products before that.
+    """
+    t = (title or "").lower()
+    out = []
+    for phrase, code in FAMILY:
+        i = t.find(phrase)
+        if 0 <= i < 110 and code not in out:
+            out.append(code)
+    return out
 
 
 def norm_sku(s):
@@ -59,19 +101,60 @@ def load():
     return items, skus, bps, parents, countries
 
 
-def build(bps, parents, skus):
-    bp_tok = {b["id"]: (toks(b["name"]) | toks(b["short_name"])) for b in bps}
-    bp_var = {b["id"]: variants(b["name"]) for b in bps}
-    short = {b["id"]: norm_sku(b["short_name"]) for b in bps}
-    sib = {b["id"]: any(o != b["id"] and len(short[o]) > len(short[b["id"]])
-                        and short[o].startswith(short[b["id"]]) for o in short) for b in bps}
-
-    def score(ci):
-        names = [norm_sku(x) for x in skus.get(ci["id"], [])]
-        tt, tv = toks(ci["name"]), variants(ci["name"])
-        out = {}
+class Matcher:
+    def __init__(self, bps):
+        self.bps = bps
+        self.by_id = {b["id"]: b for b in bps}
+        self.tok = {b["id"]: (toks(b["name"]) | toks(b["short_name"])) for b in bps}
+        self.var = {b["id"]: variants(b["name"]) for b in bps}
+        self.short = {b["id"]: (b["short_name"] or "").strip() for b in bps}
+        self.norm = {b["id"]: norm_sku(b["short_name"]) for b in bps}
+        self.sib = {b["id"]: any(o != b["id"] and len(self.norm[o]) > len(self.norm[b["id"]])
+                                 and self.norm[o].startswith(self.norm[b["id"]]) for o in self.norm)
+                    for b in bps}
+        self.by_family = defaultdict(list)
+        self.bundles = defaultdict(list)
         for b in bps:
-            sn = short[b["id"]]
+            sn = self.short[b["id"]].upper()
+            if "&" in sn:
+                self.bundles[tuple(sorted(p for p in sn.split("&") if p))].append(b["id"])
+            else:
+                self.by_family[sn.split("-")[0]].append(b["id"])
+
+    def pick_component(self, family, title_tokens, title_vars):
+        """The base product of this family that fits the title best."""
+        best = None
+        for pid in self.by_family.get(family, []):
+            score = len(self.var[pid] & title_vars) * 10 + len(self.tok[pid] & title_tokens)
+            if best is None or score > best[0]:
+                best = (score, pid)
+        return best[1] if best else None
+
+    def resolve_bundle(self, title, title_tokens, title_vars):
+        """Compose the bundle from the families named in the title."""
+        codes = fams(title)
+        parts = []
+        for code in codes:
+            pid = self.pick_component(code, title_tokens, title_vars)
+            if not pid:
+                return None, 0.0, "bundle: no %s product exists yet" % code
+            parts.append(self.short[pid].upper())
+        wanted = tuple(sorted(set(parts)))
+        if wanted in self.bundles:
+            return self.bundles[wanted][0], 0.9, "Bundle of %s" % " + ".join(parts)
+        return None, 0.0, "bundle: create %s first" % "&".join(parts)
+
+    def score(self, ci, skus):
+        title = ci["name"] or ""
+        tt, tv = toks(title), variants(title)
+        if len(fams(title)) >= 2:
+            return self.resolve_bundle(title, tt, tv)
+        names = [norm_sku(x) for x in skus.get(ci["id"], [])]
+        out = {}
+        for b in self.bps:
+            if "&" in self.short[b["id"]]:
+                continue  # a single-product title never maps to a bundle
+            sn = self.norm[b["id"]]
             conf, why = 0.0, ""
             if sn:
                 for n in names:
@@ -81,30 +164,28 @@ def build(bps, parents, skus):
                     if n.startswith(sn) and n[len(sn):] in CHANNEL:
                         conf, why = 0.88, "SKU plus channel suffix"
                         break
-            bt = bp_tok[b["id"]]
+            bt = self.tok[b["id"]]
             if tt and bt:
                 inter = len(tt & bt)
                 if inter >= 2 and inter / len(bt) >= 0.6:
-                    bv = bp_var[b["id"]]
+                    bv = self.var[b["id"]]
                     if not (bv and tv and not (bv & tv)):
                         tc = 0.92 if (bv and tv and (bv & tv)) else 0.85
                         if tc > conf:
                             conf, why = tc, ("Title and variant agree" if (bv & tv) else "Title matches")
             if not conf:
                 continue
-            if why.startswith("SKU") and sib[b["id"]] and not (tv & bp_var[b["id"]]):
+            if why.startswith("SKU") and self.sib[b["id"]] and not (tv & self.var[b["id"]]):
                 conf = min(conf, 0.75)
                 why += ", but a sibling variant exists"
             out[b["id"]] = (conf, why)
         if not out:
-            return None
+            return None, 0.0, ""
         ranked = sorted(out.items(), key=lambda kv: -kv[1][0])
         pid, (conf, why) = ranked[0]
         if len(ranked) > 1 and ranked[0][1][0] - ranked[1][1][0] < 0.05:
             return pid, 0.75, "Two products fit equally well"
         return pid, conf, why
-
-    return score
 
 
 DDL = """
@@ -149,17 +230,13 @@ CREATE TABLE IF NOT EXISTS passport_countries (
 
 def main():
     items, skus, bps, parents, countries = load()
-    bp_by_id = {b["id"]: b for b in bps}
-    score = build(bps, parents, skus)
+    m = Matcher(bps)
     app = pymysql.connect(host=os.environ["CXAPP_DB_HOST"], user=os.environ["CXAPP_DB_USER"],
                           password=os.environ["CXAPP_DB_PASSWORD"],
                           database=os.environ["CXAPP_DB_NAME"], read_timeout=60,
                           autocommit=False)
     ac = app.cursor()
     ac.execute(DDL)
-    # The app must not query the source database, so the Change picker's two
-    # catalogues are mirrored here: all 703 business products (code + name +
-    # parent) and the country codes. Refreshed on every proposal run.
     for stmt in CATALOG_DDL.split(";"):
         if stmt.strip():
             ac.execute(stmt)
@@ -171,15 +248,21 @@ def main():
     ac.execute("DELETE FROM passport_countries")
     ac.executemany("INSERT INTO passport_countries (id, code) VALUES (%s,%s)",
                    [(c["id"], (c["short_name"] or "").strip().upper()) for c in countries])
+
     todo = [c for c in items if not c["product_id"]]
-    rows = []
+    rows, unresolved, bundle_hit, bundle_new = [], [], 0, 0
     for ci in todo:
-        s = score(ci)
-        if not s:
-            continue
-        pid, conf, why = s
-        b = bp_by_id.get(pid, {})
+        pid, conf, why = m.score(ci, skus)
         sku = sorted(skus.get(ci["id"], []))[0] if skus.get(ci["id"]) else None
+        if pid is None:
+            if why.startswith("bundle:"):
+                unresolved.append((ci["id"], why))
+                if "create" in why:
+                    bundle_new += 1
+            continue
+        if why.startswith("Bundle of"):
+            bundle_hit += 1
+        b = m.by_id.get(pid, {})
         rows.append((ci["id"], ci["asin"], sku, (ci["name"] or "")[:500], ci["country_id"],
                      pid, (b.get("short_name") or "").strip(), (b.get("name") or "")[:250],
                      parents.get(b.get("parent_product_id"), ""), conf, why))
@@ -195,15 +278,20 @@ def main():
              parent_short=VALUES(parent_short), confidence=VALUES(confidence),
              reason=VALUES(reason)
            """, rows)
+    if unresolved:
+        ac.executemany("DELETE FROM passport_proposals WHERE catalog_item_id=%s AND status='pending'",
+                       [(i,) for i, _ in unresolved])
     app.commit()
     ac.execute("SELECT COUNT(*), SUM(confidence>=0.9) FROM passport_proposals WHERE status='pending'")
     total, high = ac.fetchone()
     ac.execute("SELECT COUNT(*) FROM passport_proposals WHERE status<>'pending'")
     decided = ac.fetchone()[0]
-    print("  unassociated catalog items : %d" % len(todo))
-    print("  proposals stored          : %d" % total)
-    print("  high confidence (>=0.90)  : %d" % (high or 0))
-    print("  already decided by a person: %d" % decided)
+    print("  unassociated catalog items   : %d" % len(todo))
+    print("  proposals stored             : %d" % total)
+    print("  high confidence (>=0.90)     : %d" % (high or 0))
+    print("  bundles resolved to an existing product : %d" % bundle_hit)
+    print("  bundles needing a new product           : %d" % bundle_new)
+    print("  already decided by a person  : %d" % decided)
     app.close()
 
 
