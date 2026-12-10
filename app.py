@@ -881,7 +881,7 @@ def page(title, body, active="", msg="", err=False, ctx=None):
     nav = "".join(link(u, n) for u, n in
                    [("/", "Overview"), ("/reviews", "Reviews"), ("/codes", "New codes"),
                     ("/quality", "Quality"), ("/passport", "Products"),
-                    ("/log", "Log a complaint"), ("/monthly", "Monthly"),
+                    ("/log", "Log a complaint"), ("/cdoc", "CDOC"), ("/monthly", "Monthly"),
                     ("/rules", "Rules")])
     flash = f'<div class="flash{" err" if err else ""}">{esc(msg)}</div>' if msg else ""
     who_html = ""
@@ -6448,6 +6448,9 @@ def app(environ, start_response):
             html = p_passport(cur, q, msg, ctx)
         elif path == "/log":
             html = p_log(cur, q, msg, err, ctx)
+        elif path == "/cdoc":
+            from cdoc_page import p_cdoc
+            html = p_cdoc(cur, q, msg, ctx, page, esc)
         elif path == "/monthly":
             html = p_monthly(cur, q, msg, ctx)
         elif path == "/rules":
