@@ -1,13 +1,13 @@
-sheet_complaint,sheet_category,our_code,our_category
-Broken Knob,Material,Broken Knob,Function
-Condensation/Water falling,Function,Condensation/Water falling,Quality
-Cracked/Damaged,Damage,Cracked/Damaged,Material
-Flattening,Material,Flattening,Quality
-Knob Not Working/Stuck,Function,Knob Not Working/Stuck,Damage
-Missing Rubber Washer,Missing Items,Missing Rubber Washer,Damage
-Not Waterproof,Function,Not Waterproof,Material
-Ribs Broken,ribs,Ribs Broken,Damage
-Slippery/ Moves too much,Function,Slippery/ Moves too much,Material
-Smell/Odor,High Risk,Smell/Odor,Quality
-Stopped Working/Not Functioning Properly,Not as Described,Stopped Working/Not Functioning Properly,Function
-Too Firm,Size,Too Firm,Material
+tier,rows,sheet_complaint,sheet_category,our_category,decision
+systematic,40,Flattening,Material,Quality,
+systematic,29,Cracked/Damaged,Damage,Material,
+systematic,22,Condensation/Water falling,Function,Quality,
+systematic,18,Broken Knob,Material,Function,
+isolated,2,Stopped Working/Not Functioning Properly,Not as Described,Function,
+isolated,1,Ribs Broken,ribs,Damage,
+isolated,1,Too Firm,Size,Material,
+isolated,1,Not Waterproof,Function,Material,
+isolated,1,Missing Rubber Washer,Missing Items,Damage,
+isolated,1,Smell/Odor,High Risk,Quality,
+isolated,1,Knob Not Working/Stuck,Function,Damage,
+isolated,1,Slippery/ Moves too much,Function,Material,
