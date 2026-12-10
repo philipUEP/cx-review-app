@@ -42,6 +42,11 @@ Routes
                     passport_proposals in this database — the import into
                     AmzManager is a separate, confirmed write path
   /passport.csv     confirmed associations only, the import file
+  /log              log a complaint by hand — the replacement for the
+                    "CX - CDOC 2026" Google Sheet: pick a product, see only the
+                    complaints the sheet allowed for it, with the sheet's
+                    duplicate/empty rules, and the last 50 direct entries
+                    (delete your own). Writes only cdoc_complaints.
   /export.csv       the current filter as CSV (?text=1 adds the review text)
   /login            branded sign-in form (email + password), sets a signed cookie
   /logout           clears the session cookie
@@ -72,6 +77,7 @@ import csv
 import hashlib
 import hmac
 import io
+import json
 import math
 import os
 import random
@@ -874,7 +880,8 @@ def page(title, body, active="", msg="", err=False, ctx=None):
         return f'<a href="{u}" class="snav{" on" if active == u else ""}">{n}</a>'
     nav = "".join(link(u, n) for u, n in
                    [("/", "Overview"), ("/reviews", "Reviews"), ("/codes", "New codes"),
-                    ("/quality", "Quality"), ("/passport", "Products"), ("/monthly", "Monthly"),
+                    ("/quality", "Quality"), ("/passport", "Products"),
+                    ("/log", "Log a complaint"), ("/monthly", "Monthly"),
                     ("/rules", "Rules")])
     flash = f'<div class="flash{" err" if err else ""}">{esc(msg)}</div>' if msg else ""
     who_html = ""
@@ -5517,6 +5524,513 @@ def passport_csv(cur):
             f"attachment; filename=passport-confirmed-{date.today().isoformat()}.csv")
 
 
+# ---------------------------------------------------------------- log a complaint
+# The entry surface that replaces the "CX - CDOC 2026" Google Sheet. The sheet's
+# three rules are reproduced here, against the tables cdoc_import.py filled:
+#   * a product offers only its own complaints (cdoc_product_issues), and falls
+#     back to the full complaint list — saying so — when it has no pairs;
+#   * the duplicate key is source+country+product+complaint+order+ZD ticket;
+#   * a complaint name is matched to our taxonomy where it normalises.
+# Writes go to cdoc_complaints only: NOTHING is written to Google, and nothing is
+# written to AmzManager.
+
+LOG_TAB = "Direct entry"
+LOG_SOURCES = ("Email", "Zendesk", "Other")
+LOG_COUNTRIES = ("US", "CA", "UK", "DE", "FR", "IT", "ES", "NL", "JP")
+
+LOG_CSS = """
+.logform{background:var(--card);border:1px solid var(--line);border-radius:10px;
+  padding:18px 20px;max-width:900px;margin-bottom:26px}
+.logform .fgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px}
+.logform .full{grid-column:1/-1}
+.logform select,.logform input[type=text],.logform input[type=email],.logform textarea{width:100%;min-width:0}
+.logform textarea{min-height:96px;resize:vertical;line-height:1.55}
+.logform input[readonly]{background:#fafafc;color:var(--mut)}
+.logform .hint{font-size:11.5px;color:var(--mut);margin-top:5px;line-height:1.45}
+.logform .req{color:var(--bad);font-weight:700;text-transform:none;letter-spacing:0}
+.logform .opt{color:#9ca3af;font-weight:600;text-transform:none;letter-spacing:0}
+.logform .actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:18px;
+  padding-top:14px;border-top:1px solid var(--line)}
+.logform .actions .meta{margin-left:auto}
+.logform .cfbar{margin:0 0 6px}
+.logform .cfbar input[type=text]{flex:1 1 140px;max-width:none}
+.logform .chk label{display:flex;gap:8px;align-items:flex-start;text-transform:none;
+  letter-spacing:0;font-size:13px;color:var(--ink);font-weight:500;line-height:1.45}
+.logform .chk input{min-width:0;margin-top:3px}
+.logpick{max-width:560px}
+.logpick select{min-width:0}
+.logpick .actions{margin-top:14px}
+.lognote{max-width:900px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;
+  border-radius:8px;padding:10px 13px;font-size:12.5px;line-height:1.5;margin:0 0 14px}
+.logprodbar{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;max-width:900px;
+  margin:0 0 10px;font-size:13px;color:var(--mut)}
+.logprodbar b{color:var(--ink);font-size:14px}
+.logprodbar .code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.logdel form{display:inline;margin:0}
+.logdel button{padding:4px 9px;font-size:12px}
+td.logc{max-width:300px}
+td.logc .meta{margin-top:2px}
+"""
+
+LOG_JS = """<script>
+// Type-to-find over a <select>, same behaviour as the product picker on
+// /passport: every option is filtered by its label, the placeholder is never
+// counted, and the current selection is never hidden. Works with no JS too —
+// the select is an ordinary picklist and the Continue / Save buttons submit it.
+function cxLogFilter(inp) {
+  var sel = document.getElementById(inp.getAttribute('data-target'));
+  if (!sel) return;
+  var q = (inp.value || '').trim().toLowerCase(), shown = 0, total = 0;
+  for (var i = 0; i < sel.options.length; i++) {
+    var o = sel.options[i];
+    if (!o.value) continue;
+    total++;
+    var hit = !q || (o.textContent || '').toLowerCase().indexOf(q) !== -1;
+    var keep = hit || o.selected;
+    o.hidden = !keep;
+    o.disabled = !keep;
+    if (keep) shown++;
+  }
+  var c = document.getElementById(inp.getAttribute('data-for'));
+  if (c) c.textContent = 'showing ' + shown + ' of ' + total;
+}
+// Enter in the filter box means "take the first match", not "submit whatever
+// happened to be selected before I typed".
+function cxLogEnter(ev, inp) {
+  if (ev.key !== 'Enter') return;
+  ev.preventDefault();
+  var sel = document.getElementById(inp.getAttribute('data-target'));
+  if (!sel) return;
+  for (var i = 1; i < sel.options.length; i++) {
+    var o = sel.options[i];
+    if (!o.hidden && !o.disabled) { o.selected = true; break; }
+  }
+  sel.onchange ? sel.onchange() : sel.form.submit();
+}
+// Category is a lookup of the product/complaint pair, not a choice. The map is
+// the same cdoc_product_issues rows the server validates against; the server
+// recomputes it on save, so the field is never trusted.
+function cxLogCat(sel) {
+  var cats = window.CX_LOG_CATS || {};
+  var el = document.getElementById('logcat');
+  if (el) el.value = cats[sel.value] || '';
+}
+</script>"""
+
+LOG_SCHEMA_READY = [False]
+
+
+def ensure_entered_by(cur):
+    """entered_by is the audit column this page adds; the imported rows predate
+    it and stay NULL. Checked once per process; the duplicate-column error is
+    swallowed so two threads racing the ALTER cannot take the page down."""
+    if LOG_SCHEMA_READY[0]:
+        return
+    cur.execute("""SELECT COUNT(*) n FROM information_schema.columns
+                    WHERE table_schema = DATABASE() AND table_name = 'cdoc_complaints'
+                      AND column_name = 'entered_by'""")
+    if not int(cur.fetchone()["n"] or 0):
+        try:
+            cur.execute("ALTER TABLE cdoc_complaints "
+                        "ADD COLUMN entered_by VARCHAR(80) NULL AFTER mapping")
+        except pymysql.err.MySQLError as e:
+            if not e.args or e.args[0] != 1060:      # 1060 = duplicate column
+                raise
+    LOG_SCHEMA_READY[0] = True
+
+
+def log_products(cur):
+    """The picker's universe: cdoc_products codes plus the passport mirror's.
+    They overlap almost completely, so the union is grouped by code — one row
+    per product, the first non-empty name wins."""
+    cur.execute("""SELECT code, MAX(name) name FROM (
+                     SELECT code, name FROM cdoc_products
+                      WHERE code IS NOT NULL AND code <> ''
+                     UNION ALL
+                     SELECT short_name AS code, name FROM passport_products
+                      WHERE short_name IS NOT NULL AND short_name <> ''
+                   ) t GROUP BY code ORDER BY code""")
+    return cur.fetchall()
+
+
+def log_product(cur, code):
+    """One product, by code, case-insensitively — or None. Validation never
+    trusts the posted label: this is the same universe the picker lists."""
+    cur.execute("""SELECT code, MAX(name) name FROM (
+                     SELECT code, name FROM cdoc_products
+                      WHERE code IS NOT NULL AND code <> ''
+                     UNION ALL
+                     SELECT short_name AS code, name FROM passport_products
+                      WHERE short_name IS NOT NULL AND short_name <> ''
+                   ) t WHERE UPPER(code) = UPPER(%s) GROUP BY code""", (code,))
+    return cur.fetchone()
+
+
+def log_pairs(cur, product):
+    """The sheet's product rule: the complaints this product is allowed to have."""
+    cur.execute("""SELECT complaint_name, category_name FROM cdoc_product_issues
+                    WHERE product = %s ORDER BY complaint_name""", (product,))
+    return cur.fetchall()
+
+
+def log_catalog(cur):
+    """Every complaint name the sheet knows, with its most common category —
+    the fallback list for a product that has no allowed pairs."""
+    cur.execute("""SELECT complaint_name, category_name, COUNT(*) n
+                     FROM cdoc_product_issues
+                    WHERE complaint_name IS NOT NULL AND complaint_name <> ''
+                    GROUP BY complaint_name, category_name""")
+    best = {}
+    for r in cur.fetchall():
+        name, cat, n = r["complaint_name"], (r["category_name"] or "").strip(), int(r["n"] or 0)
+        # Keyed on norm(), not the raw text: the sheet carries 'Not as expected'
+        # and 'Not as Expected' as separate values, and two options that resolve
+        # to the same complaint would let the same entry be logged twice.
+        b = best.setdefault(norm(name), {"complaint_name": name, "cats": {}, "n": 0})
+        b["n"] += n
+        if cat:
+            b["cats"][cat] = b["cats"].get(cat, 0) + n
+    return [{"complaint_name": b["complaint_name"],
+             "category_name": max(b["cats"], key=b["cats"].get) if b["cats"] else ""}
+            for _, b in sorted(best.items(), key=lambda kv: kv[1]["complaint_name"].lower())]
+
+
+def log_code_map(cur):
+    """normalised complaint name -> taxonomy code. The same norm() the import
+    used, so a direct entry resolves the way the sheet's rows did."""
+    cur.execute("SELECT code FROM complaint_codes WHERE code IS NOT NULL AND code <> ''")
+    return {norm(r["code"]): r["code"] for r in cur.fetchall()}
+
+
+def log_next_row_no(cur):
+    """Next free row for the tab. The sheet's first data row is 2, so an empty
+    tab starts there too; (tab,row_no) is UNIQUE, so a racing insert is caught
+    and retried rather than silently skipped."""
+    cur.execute("SELECT COALESCE(MAX(row_no), 1) + 1 n FROM cdoc_complaints WHERE tab = %s",
+                (LOG_TAB,))
+    return int(cur.fetchone()["n"])
+
+
+def log_allowed(cur, product):
+    """-> (allowed_by_norm, source_rows, fallback). With pairs the product's own
+    list is the rule; without, the full catalogue is offered and the caller says
+    so on the form. This is what both the picker and the save use."""
+    pairs = log_pairs(cur, product)
+    rows = pairs if pairs else log_catalog(cur)
+    return ({norm(r["complaint_name"]): r for r in rows}, rows, not pairs)
+
+
+def log_duplicate(cur, source, country, product, complaint, order_id, zd_ticket):
+    """The sheet's duplicate key. Compared case- and whitespace-insensitively,
+    with an absent ticket equal to an empty one, so 'zd123'/'ZD123 ' and
+    NULL/'' are the same entry."""
+    cur.execute("""SELECT id, tab, row_no FROM cdoc_complaints
+                    WHERE LOWER(TRIM(COALESCE(source, ''))) = %s
+                      AND UPPER(TRIM(COALESCE(country, ''))) = %s
+                      AND UPPER(TRIM(COALESCE(product, ''))) = %s
+                      AND LOWER(TRIM(COALESCE(complaint_raw, ''))) = %s
+                      AND LOWER(TRIM(COALESCE(order_id, ''))) = %s
+                      AND LOWER(TRIM(COALESCE(zd_ticket, ''))) = %s
+                    ORDER BY id LIMIT 1""",
+                (source.lower(), country.upper(), product.upper(), complaint.lower(),
+                 order_id.lower(), zd_ticket.lower()))
+    return cur.fetchone()
+
+
+def do_log_save(cur, f, who):
+    """Validate exactly as the sheet did, then insert. -> (message, error, product).
+
+    The checks run in the order the sheet applied them: a missing product or
+    complaint cannot be assessed against the rule at all, then the product rule,
+    then the duplicate key. `allow_anyway` only bypasses the rule — never the
+    duplicate key, the empty feedback or the product check."""
+    g = lambda k: (f.get(k) or "").strip() if isinstance(f.get(k), str) else ""
+    ensure_entered_by(cur)
+
+    source, country = g("source"), g("country").upper()
+    product_in, complaint_in = g("product"), g("complaint")
+    feedback, order_id = g("feedback"), g("order_id")
+    zd_ticket, attachment = g("zd_ticket"), g("attachment")
+    allow = g("allow_anyway") == "1"
+
+    if not product_in:
+        return "Choose a product before saving — an entry with no product is not logged.", True, ""
+    prod = log_product(cur, product_in)
+    if not prod:
+        return (f"“{product_in}” is not in the product list (cdoc_products or passport_products). "
+                "Nothing was saved."), True, ""
+    product = prod["code"]
+
+    if source not in LOG_SOURCES:
+        return "Choose a source: Email, Zendesk or Other.", True, product
+    if country not in LOG_COUNTRIES:
+        return "Choose a country from the list.", True, product
+    if not complaint_in:
+        return "Choose a complaint before saving — an entry with no complaint is not logged.", True, product
+    if not feedback:
+        return "Written feedback is required — nothing was saved.", True, product
+    if not order_id:
+        return "Order ID is required — nothing was saved.", True, product
+
+    allowed, rows, fallback = log_allowed(cur, product)
+    key = norm(complaint_in)
+    if key in allowed:
+        complaint = allowed[key]["complaint_name"]
+        category = (allowed[key].get("category_name") or "").strip()
+    elif not allow:
+        if fallback:
+            return (f"“{complaint_in}” is not in the complaint list ({len(rows)} names — "
+                    f"{product} has no list of its own, so the full list applies). Tick "
+                    "“Allow anyway” to log it regardless — nothing was saved."), True, product
+        return (f"“{complaint_in}” is not one of the {len(rows)} complaints allowed for "
+                f"{product}. Tick “Allow anyway” to log it regardless — nothing was saved."), True, product
+    else:
+        # Override: keep the sheet's spelling for a name the catalogue knows,
+        # and its category if there is one; otherwise store the text as typed.
+        glob = {norm(c["complaint_name"]): c for c in log_catalog(cur)}
+        hit = glob.get(key)
+        complaint = hit["complaint_name"] if hit else complaint_in
+        category = ((hit or {}).get("category_name") or "").strip()
+
+    dup = log_duplicate(cur, source, country, product, complaint, order_id, zd_ticket)
+    if dup:
+        return (f"That entry already exists — logged as #{int(dup['id'])} in “{dup['tab']}”, "
+                f"row {int(dup['row_no'])}. Nothing was saved."), True, product
+
+    code = log_code_map(cur).get(norm(complaint))
+    mapping = "matched" if code else "unmapped"
+
+    for attempt in range(5):
+        row_no = log_next_row_no(cur)
+        try:
+            cur.execute("""INSERT INTO cdoc_complaints
+                             (tab, row_no, source, country, product, complaint_raw,
+                              category_raw, feedback, order_id, zd_ticket, attachment,
+                              valid_flag, code, mapping, entered_by)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s)""",
+                        (LOG_TAB, row_no, source, country, product, complaint,
+                         category or None, feedback, order_id, zd_ticket or None,
+                         attachment or None, code, mapping, (who or {}).get("name") or ""))
+            break
+        except pymysql.err.IntegrityError as e:
+            # 1062: another request took this row_no between the SELECT and the
+            # INSERT. Recompute and try again; nothing else is retried.
+            if (e.args and e.args[0] == 1062 and attempt < 4):
+                continue
+            raise
+    else:
+        return "Could not find a free row number for this tab — nothing was saved.", True, product
+
+    new_id = cur.lastrowid
+    tail = f"Matched code “{code}”." if code else "No taxonomy code matched, so it is unmapped."
+    return (f"Saved entry #{int(new_id)} for {product} — {complaint}. {tail}"), False, product
+
+
+def do_log_delete(cur, f, who):
+    """Delete one direct entry, and only its author's. The row id comes from the
+    form but ownership is decided here, not by whether the button was drawn."""
+    ensure_entered_by(cur)
+    raw = (f.get("id") or "").strip()
+    if not raw.isdigit():
+        return "Bad request — nothing was deleted.", True
+    by = (who or {}).get("name") or ""
+    rid = int(raw)
+    cur.execute("DELETE FROM cdoc_complaints WHERE id = %s AND tab = %s AND entered_by = %s",
+                (rid, LOG_TAB, by))
+    if cur.rowcount:
+        return f"Deleted entry #{rid}.", False
+    cur.execute("SELECT entered_by FROM cdoc_complaints WHERE id = %s AND tab = %s", (rid, LOG_TAB))
+    row = cur.fetchone()
+    if row:
+        return "That entry was logged by someone else — only the person who entered it can delete it.", True
+    return "No such entry — nothing was deleted.", True
+
+
+def log_recent(cur, who, product=""):
+    """The last 50 direct entries. The delete control is drawn only for the
+    author's own rows, and the POST re-checks the same thing server-side."""
+    cur.execute("""SELECT id, source, country, product, complaint_raw, category_raw,
+                          order_id, zd_ticket, entered_by, code, mapping,
+                          DATE_FORMAT(loaded_at, '%%Y-%%m-%%d %%H:%%i') logged_at
+                     FROM cdoc_complaints WHERE tab = %s
+                    ORDER BY id DESC LIMIT 50""", (LOG_TAB,))
+    rows = cur.fetchall()
+    by = (who or {}).get("name") or ""
+    trs = []
+    for r in rows:
+        mine = (r["entered_by"] or "") == by and by != ""
+        act = ""
+        if mine:
+            act = (f'<form method="post" action="/log/delete" '
+                   f'onsubmit="return confirm(\'Delete entry #{int(r["id"])}? This cannot be undone.\')">'
+                   f'<input type="hidden" name="id" value="{int(r["id"])}">'
+                   f'<input type="hidden" name="product" value="{esc(product)}">'
+                   f'<button class="danger" title="Delete this entry">Delete</button></form>')
+        code = (r["code"] or "").strip()
+        tag = (f'<div class="meta">{esc(code)}</div>' if r["mapping"] == "matched" and code
+               else '<div class="meta">unmapped</div>')
+        trs.append(
+            f'<tr><td>{esc(r["source"] or "")}</td><td class="mono">{esc(r["country"] or "")}</td>'
+            f'<td class="mono">{esc(r["product"] or "")}</td>'
+            f'<td class="logc">{esc(r["complaint_raw"] or "")}{tag}</td>'
+            f'<td class="mono">{esc(r["order_id"] or "")}</td>'
+            f'<td class="mono">{esc(r["zd_ticket"] or "") or "—"}</td>'
+            f'<td>{esc(r["entered_by"] or "—")}</td>'
+            f'<td class="mono">{esc(r["logged_at"] or "")}</td>'
+            f'<td class="logdel">{act}</td></tr>')
+    body = "".join(trs) or ('<tr><td colspan="9" class="empty">Nothing has been logged directly yet.</td></tr>')
+    return f"""<div class="card"><table><thead><tr><th>Source</th><th>Country</th><th>Product</th>
+<th>Complaint</th><th>Order ID</th><th>ZD ticket</th><th>Entered by</th><th>Logged</th><th></th>
+</tr></thead><tbody>{body}</tbody></table></div>"""
+
+
+def p_log(cur, q, msg="", err=False, ctx=None, form=None):
+    """The page. Two stages on one URL: with no product it is the picker; with
+    ?product=CODE it is the entry form and the complaint list is already
+    narrowed by the server. That is why the rule survives with no JavaScript —
+    choosing a product is a navigation, not a DOM trick."""
+    ensure_entered_by(cur)
+    f = form if form is not None else {}
+
+    def val(k, default=""):
+        v = f.get(k) if form is not None else q.get(k)
+        if isinstance(v, (list, tuple)):
+            v = v[0] if v else ""
+        return (v or "").strip() if isinstance(v, str) else (str(v) if v is not None else default)
+
+    product_in = val("product")
+    prod = log_product(cur, product_in) if product_in else None
+
+    intro = ('<p class="sub">This page replaces the <b>“CX - CDOC 2026”</b> Google Sheet for '
+             'email and Zendesk complaints. Entries are written to this app’s database — '
+             '<b>nothing is written to the Google Sheet</b> — and nothing is written to '
+             'AmzManager.</p>')
+
+    cur.execute("SELECT COUNT(*) n FROM cdoc_complaints WHERE tab = %s", (LOG_TAB,))
+    total = int(cur.fetchone()["n"] or 0)
+
+    table = (f'<h2>Last 50 direct entries</h2>'
+             f'<p class="sub" style="margin:-4px 0 12px">{total:,} entr'
+             f'{"y" if total == 1 else "ies"} logged directly so far. '
+             f'Only the person who entered a row can delete it.</p>'
+             + log_recent(cur, (ctx or {}).get("who"), prod["code"] if prod else ""))
+
+    rows = []
+    if not prod:
+        # ---- stage 1: the product picker
+        prods = log_products(cur)
+        opts = "".join(
+            f'<option value="{esc(r["code"])}">{esc(r["code"])} — {esc((r["name"] or "")[:90])}</option>'
+            for r in prods)
+        if product_in and not prod:
+            msg, err = f"“{product_in}” is not in the product list — choose one below.", True
+        body = f"""<h1>Log a complaint</h1>
+{intro}
+<form class="logform logpick" method="get" action="/log">
+  <p class="sub" style="margin:0 0 14px">Start with the product. The complaints offered next are the
+  ones the sheet allowed for it.</p>
+  <label for="logprod">Product</label>
+  <div class="cfbar">
+    <input type="text" id="logprodq" placeholder="type a code or name to find a product…"
+      aria-label="Filter the product list" autocomplete="off"
+      oninput="cxLogFilter(this)" onkeydown="cxLogEnter(event,this)"
+      data-target="logprod" data-for="logcnt">
+    <span class="cfcount" id="logcnt">showing {len(prods)} of {len(prods)}</span>
+  </div>
+  <select id="logprod" name="product" size="12" onchange="this.form.submit()">
+    <option value="">choose a product…</option>{opts}
+  </select>
+  <div class="actions">
+    <button class="primary">Continue</button>
+    <span class="meta">Product codes come from the sheet’s product list and the AmzManager catalogue.</span>
+  </div>
+</form>
+{table}"""
+    else:
+        # ---- stage 2: the entry form, with the rule already applied
+        product = prod["code"]
+        allowed, rows, fallback = log_allowed(cur, product)
+        cats = {r["complaint_name"]: (r["category_name"] or "").strip() for r in rows}
+        selected = val("complaint")
+        category = cats.get(selected, "")
+        complaint_opts = "".join(
+            f'<option value="{esc(r["complaint_name"])}"'
+            f'{" selected" if r["complaint_name"] == selected else ""}>'
+            f'{esc(r["complaint_name"])}</option>' for r in rows)
+        note = ""
+        if fallback:
+            note = (f'<p class="lognote"><b>Full complaint list.</b> {esc(product)} has no allowed '
+                    f'complaint list of its own in the sheet, so every complaint is offered. '
+                    f'Pick the closest one.</p>')
+        src_opts = "".join(f'<option value="{s}"{" selected" if val("source") == s else ""}>{s}</option>'
+                           for s in LOG_SOURCES)
+        ctry_opts = "".join(f'<option value="{c}"{" selected" if val("country").upper() == c else ""}>{c}</option>'
+                            for c in LOG_COUNTRIES)
+        meta = (f"full list · {len(rows)} complaints" if fallback
+                else f"{len(rows)} complaints allowed for {product}")
+        body = f"""<h1>Log a complaint</h1>
+{intro}
+<div class="logprodbar"><span>Product</span> <b>{esc(product)}</b>
+  <span>{(prod["name"] or "").strip()[:110]}</span>
+  <a href="/log">change</a></div>
+{note}
+<form class="logform" method="post" action="/log">
+  <input type="hidden" name="product" value="{esc(product)}">
+  <div class="fgrid">
+    <div><label for="logsrc">Source</label>
+      <select id="logsrc" name="source">{src_opts}</select></div>
+    <div><label for="logctry">Country</label>
+      <select id="logctry" name="country">{ctry_opts}</select></div>
+    <div class="full"><label for="logcomp">Complaint</label>
+      <div class="cfbar">
+        <input type="text" id="logcompq" placeholder="type to find a complaint…"
+          aria-label="Filter the complaint list" autocomplete="off"
+          oninput="cxLogFilter(this)" onkeydown="cxLogEnter(event,this)"
+          data-target="logcomp" data-for="logcnt2">
+        <span class="cfcount" id="logcnt2">showing {len(rows)} of {len(rows)}</span>
+      </div>
+      <select id="logcomp" name="complaint" onchange="cxLogCat(this)">
+        <option value="">choose a complaint…</option>{complaint_opts}
+      </select>
+      <div class="hint">{esc(meta)}</div></div>
+    <div><label for="logcat">Category</label>
+      <input type="text" id="logcat" readonly value="{esc(category)}" tabindex="-1"
+        aria-readonly="true" placeholder="auto-filled from the product/complaint pair">
+      <div class="hint">Read-only: the sheet’s rule decides it, not the person logging.</div></div>
+    <div class="full"><label for="logfb">Written feedback <span class="req">required</span></label>
+      <textarea id="logfb" name="feedback" required
+        placeholder="What the customer wrote, in their words…">{esc(val("feedback"))}</textarea></div>
+    <div><label for="logord">Order ID <span class="req">required</span></label>
+      <input type="text" id="logord" name="order_id" required value="{esc(val("order_id"))}"></div>
+    <div><label for="logzd">ZD ticket <span class="opt">optional</span></label>
+      <input type="text" id="logzd" name="zd_ticket" value="{esc(val("zd_ticket"))}"></div>
+    <div><label for="logatt">Attachment link <span class="opt">optional</span></label>
+      <input type="text" id="logatt" name="attachment" value="{esc(val("attachment"))}"></div>
+    <div class="full chk"><label><input type="checkbox" name="allow_anyway" value="1"
+      {"checked" if val("allow_anyway") == "1" else ""}>
+      Allow anyway — log a complaint that is not on this product’s list. It is still
+      subject to the duplicate and empty-feedback checks.</label></div>
+  </div>
+  <div class="actions">
+    <button class="primary">Save entry</button>
+    <button name="preview" value="1" formnovalidate title="Show the category for the complaint you picked">Fill category</button>
+    <a href="/log">start over</a>
+    <span class="meta">Saved rows appear below immediately. Nothing leaves this database.</span>
+  </div>
+</form>
+{table}"""
+
+    ctx = dict(ctx or {})
+    ctx["css"] = ctx.get("css", "") + LOG_CSS
+    cats_json = "{}"
+    if prod:
+        cats_json = json.dumps({r["complaint_name"]: (r["category_name"] or "") for r in rows})
+        cats_json = cats_json.replace("<", "\\u003c")
+    ctx["scripts"] = (ctx.get("scripts", "") + LOG_JS
+                      + f"<script>window.CX_LOG_CATS = {cats_json};</script>")
+    return page("Log a complaint", body, "/log", msg, err, ctx=ctx)
+
+
 # ---------------------------------------------------------------- export
 
 EXPORT_COLS = ["review_id", "review_date", "month", "product_family", "product", "parent", "sku",
@@ -5869,6 +6383,31 @@ def app(environ, start_response):
             ret = (f.get("ret") or [""])[0].strip().lstrip("?")
             return redirect(start_response, "/passport" + (("?" + ret) if ret else ""), m, e)
 
+        if method == "POST" and path == "/log":
+            f = parse_form(environ)
+            # "Fill category" is a preview: it re-renders the form with every
+            # field kept, and writes nothing. It is the no-JS way to see the
+            # category before saving.
+            if f.get("preview") == "1":
+                html = p_log(cur, q, "", False, ctx, form=f)
+            else:
+                m, e, prod = do_log_save(cur, f, who)
+                if not e:
+                    return redirect(start_response,
+                                    "/log?product=" + urllib.parse.quote(prod), m, False)
+                html = p_log(cur, q, m, True, ctx, form=f)
+            start_response("200 OK", [("Content-Type", "text/html; charset=utf-8"),
+                                      ("Cache-Control", "no-store")])
+            return [html.encode("utf-8")]
+
+        if method == "POST" and path == "/log/delete":
+            f = parse_form(environ)
+            m, e = do_log_delete(cur, f, who)
+            prod = (f.get("product") or "").strip()
+            return redirect(start_response,
+                            "/log" + (("?product=" + urllib.parse.quote(prod)) if prod else ""),
+                            m, e)
+
         if path == "/passport.csv":
             body, ctype, disp = passport_csv(cur)
             start_response("200 OK", [("Content-Type", ctype), ("Content-Disposition", disp),
@@ -5907,6 +6446,8 @@ def app(environ, start_response):
             html = p_quality(cur, q, msg, ctx)
         elif path == "/passport":
             html = p_passport(cur, q, msg, ctx)
+        elif path == "/log":
+            html = p_log(cur, q, msg, err, ctx)
         elif path == "/monthly":
             html = p_monthly(cur, q, msg, ctx)
         elif path == "/rules":
