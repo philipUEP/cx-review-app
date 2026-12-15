@@ -6295,6 +6295,14 @@ def app(environ, start_response):
     path = urllib.parse.unquote(environ.get("PATH_INFO", "/") or "/")
     method = environ.get("REQUEST_METHOD", "GET").upper()
 
+    # Version: unauthenticated, no data. Lets a deploy be checked from outside
+    # without an account: the hash of this file, compared with the repo copy.
+    if path == "/version":
+        start_response("200 OK", [("Content-Type", "text/plain; charset=utf-8"),
+                                  ("Cache-Control", "no-store")])
+        return [("app.py sha256 " + hashlib.sha256(open(__file__, "rb").read()).hexdigest()[:16]
+                 + "\n").encode()]
+
     # Liveness: no auth, no data. Lets the deploy script tell "process up" from
     # "process up but the database is unreachable".
     if path == "/healthz":
