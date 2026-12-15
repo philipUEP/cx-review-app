@@ -5346,7 +5346,21 @@ def p_passport(cur, q, msg="", ctx=None):
     def opt(v, label, cur_v):
         return f'<option value="{v}"{" selected" if cur_v == v else ""}>{label}</option>'
 
-    filters = f"""<form class="filters" method="get" action="/passport">
+    new_txt = ""
+    try:
+        cur.execute("SELECT COUNT(*), SUM(parent_id IS NOT NULL) FROM passport_new_skus "
+                    "WHERE status='pending'")
+        row = cur.fetchone()
+        vals = list(row.values()) if isinstance(row, dict) else list(row)
+        nn, np = (vals + [0, 0])[:2]
+        if nn:
+            new_txt = (f'<p class="sub">SKUs with no product yet: <b>{int(nn):,}</b>'
+                       f', of those <b>{int(np or 0):,}</b> with a suggested parent. '
+                       f'<a href="/passport_new.csv">download the creation queue</a></p>')
+    except Exception:
+        pass
+
+    filters = new_txt + f"""<form class="filters" method="get" action="/passport">
   <div class="frow">
     <div class="fq"><label for="pq">Search ASIN, SKU or title</label>
       <input id="pq" name="q" value="{esc(term)}" placeholder="e.g. B086PSZDHF or SC-B"
@@ -5499,6 +5513,27 @@ def do_passport(cur, f, who):
 
 PASSPORT_CSV_COLS = ["catalog_item_id", "asin", "sku", "country_id", "product_code",
                      "product_name", "parent_code", "decided_by", "decided_at"]
+
+
+def passport_new_csv(cur):
+    """The creation queue: SKUs with no product yet, with the parent suggestion.
+
+    One row per SKU. The three writes this feeds are parent-create (short_name,
+    brand_id), product-create (name, short_name, parent_id) and catalog-item-edit
+    (id, fields[product_id]) for every catalog item in the row.
+    """
+    cols = ["sku", "title", "brand", "brand_id", "parent_id", "parent_short",
+            "parent_score", "countries", "asins", "catalog_items", "listings"]
+    cur.execute("SELECT sku, title, brand, brand_id, parent_id, parent_short, parent_score, "
+                "countries, asins, catalog_items, listings FROM passport_new_skus "
+                "WHERE status='pending' ORDER BY brand, sku")
+    buf = io.StringIO()
+    wtr = csv.writer(buf)
+    wtr.writerow(cols)
+    for r in cur.fetchall():
+        wtr.writerow([r.get(c) if r.get(c) is not None else "" for c in cols])
+    return (buf.getvalue().encode("utf-8"), "text/csv",
+            f"attachment; filename=passport-new-skus-{date.today().isoformat()}.csv")
 
 
 def passport_csv(cur):
@@ -6407,6 +6442,13 @@ def app(environ, start_response):
             return redirect(start_response,
                             "/log" + (("?product=" + urllib.parse.quote(prod)) if prod else ""),
                             m, e)
+
+        if path == "/passport_new.csv":
+            body, ctype, disp = passport_new_csv(cur)
+            start_response("200 OK", [("Content-Type", ctype), ("Content-Disposition", disp),
+                                      ("Cache-Control", "no-store"),
+                                      ("Content-Length", str(len(body)))])
+            return [body]
 
         if path == "/passport.csv":
             body, ctype, disp = passport_csv(cur)
