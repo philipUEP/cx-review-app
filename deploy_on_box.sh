@@ -57,6 +57,15 @@ say "staging"
 mkdir -p "$APP_DIR/app" || die "cannot create $APP_DIR (run with sudo)"
 install -m 0644 "$SRC" "$APP_DIR/app/app.py"
 echo "  $SRC -> $APP_DIR/app/app.py"
+# Modules app.py imports must land beside it, or the route that imports one
+# returns 500 while every other page works (this happened to /cdoc). Listed
+# explicitly: the directory also holds one-off scripts that are not part of the app.
+for extra in cdoc_page.py; do
+  if [ -f "$(dirname "$SRC")/$extra" ]; then
+    install -m 0644 "$(dirname "$SRC")/$extra" "$APP_DIR/app/$extra"
+    echo "  $(dirname "$SRC")/$extra -> $APP_DIR/app/$extra"
+  fi
+done
 # The watchdog lives beside the code it watches and is re-installed every deploy,
 # so a fresh clone or a reset can never leave the box without it.
 WATCHDOG_SRC="$(dirname "$SRC")/watchdog.sh"
