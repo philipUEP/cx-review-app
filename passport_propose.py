@@ -222,6 +222,7 @@ CREATE TABLE IF NOT EXISTS passport_new_skus (
   parent_id INT NULL,
   parent_short VARCHAR(64) NULL,
   parent_score INT NULL,
+  parent_state VARCHAR(24) NOT NULL DEFAULT 'pending',
   asins VARCHAR(255) NULL,
   countries VARCHAR(64) NULL,
   catalog_items VARCHAR(255) NULL,
@@ -272,6 +273,12 @@ def main():
     ac = app.cursor()
     ac.execute(PROPOSAL_DDL)
     ac.execute(NEW_SKU_DDL)
+    try:
+        ac.execute("ALTER TABLE passport_new_skus ADD COLUMN parent_state VARCHAR(24) "
+                   "NOT NULL DEFAULT 'pending'")
+    except Exception as e:
+        if "Duplicate column" not in str(e):
+            raise
     for stmt in CATALOG_DDL.split(";"):
         if stmt.strip():
             ac.execute(stmt)
@@ -382,20 +389,25 @@ def main():
     for q in queue.values():
         item = {"sku": q["sku"], "title": q["title"], "Brand": q["brand"]}
         bname, bid, pid, pshort, pscore = suggest_parent(item, parents, brands, learn)
+        # Sasha: a parent is created only when the brand has no family yet, and
+        # that is the rare case. The queue says which of the three it is rather
+        # than leaving a blank parent that looks like a matching failure.
+        pstate = "suggested" if pid else ("new_parent_needed" if bid else "brand_unknown")
         new_rows.append((q["sku"], norm_sku(q["sku"]), q["title"], bname,
-                         bid, pid, pshort, pscore,
+                         bid, pid, pshort, pscore, pstate,
                          ",".join(sorted(set(q["asins"])))[:255],
                          ",".join(sorted(set(q["countries"])))[:64],
                          ",".join(sorted(set(q["items"])))[:255], q["listings"]))
     ac.executemany(
         """INSERT INTO passport_new_skus
              (sku, sku_norm, title, brand, brand_id, parent_id, parent_short, parent_score,
-              asins, countries, catalog_items, listings)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+              parent_state, asins, countries, catalog_items, listings)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
            ON DUPLICATE KEY UPDATE
              title=VALUES(title), brand=VALUES(brand), brand_id=VALUES(brand_id),
              parent_id=VALUES(parent_id), parent_short=VALUES(parent_short),
-             parent_score=VALUES(parent_score), asins=VALUES(asins),
+             parent_score=VALUES(parent_score), parent_state=VALUES(parent_state),
+             asins=VALUES(asins),
              countries=VALUES(countries), catalog_items=VALUES(catalog_items),
              listings=VALUES(listings)""", new_rows)
     app.commit()
@@ -413,6 +425,10 @@ def main():
     print("  no candidate at all            : %d" % len(unresolved))
     print("  new SKUs to create             : %d" % newn)
     print("  of those with a suggested parent: %d" % (withp or 0))
+    ac.execute("SELECT parent_state, COUNT(*) FROM passport_new_skus WHERE status='pending' "
+               "GROUP BY parent_state ORDER BY 2 DESC")
+    for st, n in ac.fetchall():
+        print("    %-20s %d" % (st, n))
     print("  already decided by a person    : %d" % decided)
     app.close()
 
