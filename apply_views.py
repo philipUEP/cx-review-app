@@ -90,25 +90,39 @@ HAS_PROSE = f"""CASE
        END"""
 
 
-# Product family: the parents that carry the SAME product into different
-# markets/variants. Everything else is 'Other products' — a family nobody has
-# curated yet, which is a fact, not a guess about what a parent code means.
-#
-#   SC     seat cushion (US/UK core line)
-#   SC-GI  seat cushion, gel/improved insert
-#   SCBC   seat + back cushion combo
-#   PSC    pet seat cushion
-#   BSC    booster seat cushion
-#
-# WCC / WC / BC are related lines but are their own products (wheelchair,
-# wedge, bed cushion) and are deliberately NOT folded in: a family that quietly
-# swallows the neighbourhood is worse than no family at all.
+# Product family: which product line a parent is. Expanded from the five seat
+# cushion parents (which left 90% of complaints in "Other products") to every
+# parent that appears on a complaint. Each label is read off the parent's own
+# children in AMZ Manager (business_products.name); a parent is never guessed at.
+# Where two parents are the same type under different brands the brand is kept in
+# the label (RTU Repel travel umbrellas vs RM Rain-Mate), so a family filter does
+# not silently merge two suppliers. Ampersand parents are bundles and share one.
+# BSC was mapped to Seat cushions and its children are Back Stretcher: corrected.
 PRODUCT_FAMILY = {
-    "SC": "Seat cushions",
-    "SC-GI": "Seat cushions",
-    "SCBC": "Seat cushions",
+    "SC": "Seat cushions", "SC-GI": "Seat cushions", "SCBC": "Seat cushions",
     "PSC": "Seat cushions",
-    "BSC": "Seat cushions",
+    "RTU": "Travel umbrellas", "RM": "Travel umbrellas (Rain-Mate)",
+    "RMU": "Mini umbrellas", "RRU": "Reverse umbrellas",
+    "RGU": "Golf umbrellas", "RRP": "Rain ponchos",
+    "SD": "Screen doors", "KP": "Knee pillows", "EFC": "Folding chairs",
+    "BC": "Back cushions", "DDS": "Draft stoppers", "HUM": "Humidifiers",
+    "NP": "Neck pillows", "PP": "Pillow protectors", "WCC": "Wheelchair cushions",
+    "BUTT": "Bidets", "BUTT-TS-W": "Bidet toilet seats", "TSD": "Soap dispensers",
+    "FP": "French presses", "BD": "Boot dryers", "ARP": "Armrest pads",
+    "MP": "Mattress protectors", "HMP": "Half moon pillows", "FRP": "Foot rest pillows",
+    "BP": "Bath pillows", "RLC": "Pet hair removal tools", "TB": "Throw blankets",
+    "AFR": "Airplane footrests", "BSC": "Back stretchers", "CBL": "Cooling blankets",
+    "WC": "Wedge cushions", "TB (DD)": "Throw blankets (Dawhud Direct)",
+    "BB": "Beach blankets", "WD": "Wine decanters", "RG": "Rug grippers",
+    "HF": "Handheld fans", "DC": "Donut cushions", "WG": "Wine glasses",
+    "WMVP": "Washing machine pads",
+    "SH": "Soaker hoses", "CB": "Cooler backpacks", "TL": "Toilet lights",
+    "GL": "Grow lights", "BS": "Bike seats", "SFB": "Sherpa fleece blankets",
+    "CBC": "CBC products",
+    "EM&FP": "Bundles", "SC&BC&FRP": "Bundles", "WCC&ARP": "Bundles",
+    "SCBC&FRP-GL": "Bundles", "SC-BL&BC-BL": "Bundles", "BSC&BC-B": "Bundles",
+    "EOS&ODD": "Bundles", "SCBC&FRP-B": "Bundles", "ARP&SC-B&BC-B": "Bundles",
+    "KP&HMP": "Bundles", "SC-GI&BC-B": "Bundles",
 }
 FAMILY_ELSE = "Other products"
 
