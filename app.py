@@ -5523,9 +5523,9 @@ def passport_new_csv(cur):
     (id, fields[product_id]) for every catalog item in the row.
     """
     cols = ["sku", "title", "brand", "brand_id", "parent_id", "parent_short",
-            "parent_score", "countries", "asins", "catalog_items", "listings"]
+            "parent_score", "parent_state", "countries", "asins", "catalog_items", "listings"]
     cur.execute("SELECT sku, title, brand, brand_id, parent_id, parent_short, parent_score, "
-                "countries, asins, catalog_items, listings FROM passport_new_skus "
+                "parent_state, countries, asins, catalog_items, listings FROM passport_new_skus "
                 "WHERE status='pending' ORDER BY brand, sku")
     buf = io.StringIO()
     wtr = csv.writer(buf)
