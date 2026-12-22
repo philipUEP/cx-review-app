@@ -5121,6 +5121,10 @@ weekly sample; these are graded here.</p>"""
 
 PASSPORT_PAGE = 100          # rows per page, well under the 1,000 limit
 PASSPORT_HIGH = 0.90         # the threshold the queue treats as "high confidence"
+# Paused 2026-12-22 per the IT Support meeting: product association is grayed out
+# until the A/B test against AMZ Manager V2 confirms accuracy. Manual product
+# creation stays in V2. The queue stays readable; nothing on the page can decide.
+PASSPORT_PAUSED = True
 PASSPORT_STATUS = ("pending", "confirmed", "rejected")
 
 PASSPORT_CSS = """
@@ -5260,6 +5264,8 @@ def p_passport(cur, q, msg="", ctx=None):
     change_for = (q.get("change") or "").strip()
     high_ids = [str(r["id"]) for r in rows
                 if r["status"] == "pending" and float(r["confidence"] or 0) >= PASSPORT_HIGH]
+    if PASSPORT_PAUSED:
+        high_ids = []
 
     def row_html(r):
         cid = int(r["id"])
@@ -5280,7 +5286,7 @@ def p_passport(cur, q, msg="", ctx=None):
             product = " ".join(x for x in [(r["chosen_short"] or "").strip(),
                                            (r["chosen_name"] or "").strip()] if x) or "—"
             parent = (r.get("chosen_parent") or "").strip()
-        if r["status"] == "pending":
+        if r["status"] == "pending" and not PASSPORT_PAUSED:
             agree = (f'<form method="post" action="/passport/decide">{ret_hidden}'
                      f'<input type="hidden" name="action" value="confirm">'
                      f'<input type="hidden" name="catalog_item_id" value="{r["catalog_item_id"]}">'
@@ -5292,9 +5298,9 @@ def p_passport(cur, q, msg="", ctx=None):
         else:
             agree = reject = ""
         chg = (f'<a class="lnk" href="/passport?{esc(qstr(q, change=cid))}" '
-               f'title="Change the product for this proposal">Change</a>')
+               f'title="Change the product for this proposal">Change</a>') if not PASSPORT_PAUSED else ""
         tr = f"""<tr>
-  <td>{'<input type="checkbox" form="pfbulk" name="sel" value="' + str(cid) + '" aria-label="Select this proposal">' if r["status"] == "pending" else ''}</td>
+  <td>{'<input type="checkbox" form="pfbulk" name="sel" value="' + str(cid) + '" aria-label="Select this proposal">' if (r["status"] == "pending" and not PASSPORT_PAUSED) else ''}</td>
   <td>{amz_asin(r["asin"], title)}</td>
   <td class="mono">{esc((r["sku"] or "").strip()) or "—"}</td>
   <td class="pfttl"><div class="title" title="{esc(title)}">{esc(short_title(title, 80)) or "—"}</div></td>
@@ -5306,7 +5312,7 @@ def p_passport(cur, q, msg="", ctx=None):
   <td class="pfreason"><div class="meta">{esc(r["reason"] or "")}</div></td>
   <td><div class="pfact">{agree}{reject}{chg}</div></td>
 </tr>"""
-        if change_for and change_for == str(cid):
+        if change_for and change_for == str(cid) and not PASSPORT_PAUSED:
             sel_id, cnt_id = f"psel{cid}", f"pcnt{cid}"
             tr += f"""<tr class="pchgrow"><td colspan="9">
 <form class="pchg" method="post" action="/passport/decide">{ret_hidden}
@@ -5342,6 +5348,11 @@ def p_passport(cur, q, msg="", ctx=None):
   <span class="meta">Tick rows and press Confirm selected, or confirm every ≥{PASSPORT_HIGH:.2f} row on this page at once.
   Nothing here writes to AmzManager.</span>
 </div>"""
+    if PASSPORT_PAUSED:
+        bulk = ('<div class="syncbar warn"><b>Product association is paused.</b> This page is '
+                'read-only while the AI classifier is compared with AMZ Manager V2. Continue '
+                'creating products and parents in AMZ Manager V2; proposals stay visible here '
+                'until the A/B test is done.</div>')
 
     def opt(v, label, cur_v):
         return f'<option value="{v}"{" selected" if cur_v == v else ""}>{label}</option>'
@@ -5423,6 +5434,8 @@ def do_passport(cur, f, who):
     """Confirm / change / reject. Only passport_proposals is touched."""
     one = lambda k: (f.get(k) or [""])[0].strip()
     act = one("action")
+    if PASSPORT_PAUSED:
+        return ("Product association is paused for the A/B test. Continue in AMZ Manager V2.", True)
     by = (who or {}).get("name") or ""
     if not by:
         by = f"uid {(who or {}).get('uid')}" if (who or {}).get("uid") else "unattributed"
