@@ -878,11 +878,13 @@ def page(title, body, active="", msg="", err=False, ctx=None):
     # separator instead of pushing Reviews off the top.
     def link(u, n):
         return f'<a href="{u}" class="snav{" on" if active == u else ""}">{n}</a>'
-    nav = "".join(link(u, n) for u, n in
-                   [("/", "Overview"), ("/reviews", "Reviews"), ("/codes", "New codes"),
-                    ("/quality", "Quality"), ("/passport", "Products"),
-                    ("/log", "Log a complaint"), ("/cdoc", "CDOC"), ("/monthly", "Monthly"),
-                    ("/rules", "Rules")])
+    nav_items = [("/", "Overview"), ("/reviews", "Reviews"), ("/codes", "New codes"),
+                 ("/quality", "Quality"), ("/passport", "Products"),
+                 ("/log", "Log a complaint"), ("/cdoc", "CDOC"), ("/monthly", "Monthly"),
+                 ("/rules", "Rules")]
+    if PASSPORT_HIDDEN:
+        nav_items = [x for x in nav_items if x[0] != "/passport"]
+    nav = "".join(link(u, n) for u, n in nav_items)
     flash = f'<div class="flash{" err" if err else ""}">{esc(msg)}</div>' if msg else ""
     who_html = ""
     if who:
@@ -5125,6 +5127,9 @@ PASSPORT_HIGH = 0.90         # the threshold the queue treats as "high confidenc
 # until the A/B test against AMZ Manager V2 confirms accuracy. Manual product
 # creation stays in V2. The queue stays readable; nothing on the page can decide.
 PASSPORT_PAUSED = True
+# Dec 22 2026: Philip does not want the page visible at all during the A/B test.
+# Nav entry removed, /passport redirects to the overview, CSV routes retired.
+PASSPORT_HIDDEN = True
 PASSPORT_STATUS = ("pending", "confirmed", "rejected")
 
 PASSPORT_CSS = """
@@ -6465,6 +6470,8 @@ def app(environ, start_response):
                             m, e)
 
         if path == "/passport_new.csv":
+            if PASSPORT_HIDDEN:
+                return redirect(start_response, "/")
             body, ctype, disp = passport_new_csv(cur)
             start_response("200 OK", [("Content-Type", ctype), ("Content-Disposition", disp),
                                       ("Cache-Control", "no-store"),
@@ -6472,6 +6479,8 @@ def app(environ, start_response):
             return [body]
 
         if path == "/passport.csv":
+            if PASSPORT_HIDDEN:
+                return redirect(start_response, "/")
             body, ctype, disp = passport_csv(cur)
             start_response("200 OK", [("Content-Type", ctype), ("Content-Disposition", disp),
                                       ("Cache-Control", "no-store"),
@@ -6508,6 +6517,8 @@ def app(environ, start_response):
         elif path == "/quality":
             html = p_quality(cur, q, msg, ctx)
         elif path == "/passport":
+            if PASSPORT_HIDDEN:
+                return redirect(start_response, "/")
             html = p_passport(cur, q, msg, ctx)
         elif path == "/log":
             html = p_log(cur, q, msg, err, ctx)
