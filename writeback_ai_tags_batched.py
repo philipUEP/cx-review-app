@@ -67,6 +67,7 @@ now = int(time.time())
 expected_ai = ai0
 expected_log = log0
 expected_total = tot0
+tot, ai, log = tot0, ai0, log0
 batch_no = 0
 
 for i in range(0, len(cands), BATCH):
