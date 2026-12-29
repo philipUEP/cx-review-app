@@ -32,8 +32,8 @@ does not fail the run by default: mix moves are frequently real (seasonality, a 
 launch), and a banner that is permanently red for a legitimate mix change is a banner
 people stop reading. Set CX_DRIFT_SHARE_FATAL=1 to make it fatal too.
 
-The DM is at most once per UTC day per distinct set of breaches, so a persistent
-breach does not spam.
+The DM goes once per distinct set of breaches, and again after 7 days if the same set
+persists unchanged, so a persistent breach does not spam.
 
 Run: cx_refresh.sh, or by hand.
   --dry-run   print, send nothing, never update the state file
@@ -138,6 +138,51 @@ def fmt(detail_lines):
     return "\n".join(detail_lines)
 
 
+def prompt_versions(cur, wk_from, wk_to):
+    """The prompt version(s) that classified either week: a menu change shows up here."""
+    cur.execute("""SELECT prompt_version pv, COUNT(*) n
+                     FROM classifications
+                    WHERE review_date >= %s AND review_date < %s
+                    GROUP BY pv ORDER BY n DESC""",
+                (str(wk_from), str(wk_to + dt.timedelta(days=7))))
+    return [(r["pv"], int(r["n"])) for r in cur.fetchall()]
+
+
+def reason_evidence(cur, wk_from, wk_to, label, top_n=3):
+    """The return reasons behind a breached label, and how much of each week they are.
+
+    FBA text opens with the customer's own pipe-separated reason
+    ('Changed Mind|My needs changed'), and the classifier's label follows it closely.
+    When those reasons' shares move with the label's, the shift is in the reviews
+    arriving, not in the classifier menu. Reported, never asserted as the sole cause.
+    """
+    def week_reasons(wk):
+        cur.execute("""SELECT SUBSTRING_INDEX(COALESCE(review_text,''),'|',1) r, COUNT(*) n
+                         FROM v_ai_complaints
+                        WHERE DATE_SUB(review_date, INTERVAL WEEKDAY(review_date) DAY)=%s
+                        GROUP BY r""", (str(wk),))
+        rows = cur.fetchall()
+        return {r["r"]: int(r["n"]) for r in rows}, sum(int(r["n"]) for r in rows)
+
+    prev, prev_tot = week_reasons(wk_from)
+    now, now_tot = week_reasons(wk_to)
+    cur.execute("""SELECT SUBSTRING_INDEX(COALESCE(review_text,''),'|',1) r, COUNT(*) n
+                     FROM v_ai_complaints
+                    WHERE DATE_SUB(review_date, INTERVAL WEEKDAY(review_date) DAY)=%s
+                      AND COALESCE(final_complaint,'(none)')=%s
+                    GROUP BY r ORDER BY n DESC LIMIT %s""",
+                (str(wk_from), label, top_n))
+    out = []
+    for row in cur.fetchall():
+        reason = row["r"]
+        if not reason:
+            continue
+        out.append({"reason": reason,
+                    "before": (100.0 * prev.get(reason, 0) / prev_tot) if prev_tot else 0.0,
+                    "today": (100.0 * now.get(reason, 0) / now_tot) if now_tot else 0.0})
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
@@ -154,6 +199,11 @@ def main():
     cur = conn.cursor()
     agree_status, agree = check_agreement(cur)
     share_status, shares = check_shares(cur, last_wk, prev_wk)
+    prompt_vers = prompt_versions(cur, prev_wk, last_wk)
+    reason_notes = {}
+    if share_status == "breach":
+        for m in shares["breaches"]:
+            reason_notes[m["label"]] = reason_evidence(cur, prev_wk, last_wk, m["label"])
     conn.close()
 
     print(f"drift check — complete weeks: {prev_wk} vs {last_wk} "
@@ -164,7 +214,9 @@ def main():
     if agree_status == "ok":
         print(f"  agreement: {agree['now']:.2f}% (n={agree['n']}) vs trailing "
               f"{len(agree['weeks'])}-week mean {agree['mean']:.2f}% "
-              f"— {abs(agree['drop']):.2f} pts below the mean, limit {AGREE_DROP_PTS:.1f}")
+              f"— {abs(agree['now'] - agree['mean']):.2f} pts "
+              f"{'above' if agree['now'] >= agree['mean'] else 'below'} the mean, "
+              f"limit {AGREE_DROP_PTS:.1f}")
     elif agree_status == "breach":
         agreement_broken = True
         msg = (f"agreement {agree['now']:.2f}% for week {agree['week']} is "
@@ -197,29 +249,53 @@ def main():
             print("dry run: nothing to send")
         return 0
 
+    why = []
+    if prompt_vers:
+        if len(prompt_vers) == 1:
+            why.append(f"Prompt: {prompt_vers[0][0]} on both weeks ({prompt_vers[0][1]:,} rows) "
+                       "— no menu change in the window.")
+        else:
+            why.append("Prompt: more than one version in the window — "
+                       + ", ".join(f"{pv} ({n:,})" for pv, n in prompt_vers))
+    for m in (shares.get("breaches") or []):
+        ev = reason_notes.get(m["label"]) or []
+        if ev:
+            why.append(f"Input: the rows behind \"{m['label']}\" come from these return reasons, "
+                       "as a share of each week's rows: "
+                       + ", ".join(f"{e['reason']} {e['before']:.1f}% -> {e['today']:.1f}%"
+                                   for e in ev) + ".")
+
     text = (f"Dashboard drift check — {len(problems)} breach(es) on complete-week data.\n"
             f"Weeks compared: {shares.get('prev_week', prev_wk)} vs "
             f"{shares.get('week', last_wk)}\n\n"
             + "\n".join(lines)
-            + "\n\nWhat this means: the label counts are moving for reasons other than "
-              "the underlying reviews. Check the latest prompt/menu change "
-              "(classifications.prompt_version) and any taxonomy edit before quoting "
-              "these numbers.\n"
+            + "\n\n"
+            + ("\n".join(why) + "\n\n" if why else "")
+            + "What this means: a label's share can move because the classifier's menu "
+              "changed, or because the reviews arriving did. The prompt line settles the "
+              "first; the input line shows the second. Only a changed prompt needs a "
+              "taxonomy review before these numbers are quoted.\n"
               "Not a decision request — no action needed from Chadia.")
     sig = json.dumps(sorted(problems))
     try:
         state = json.loads(STATE.read_text())
     except (OSError, ValueError):
         state = {}
-    same_day = state.get("last_sent") == today.isoformat() and state.get("sig") == sig
+    same_sig = state.get("sig") == sig
+    recent = False
+    if same_sig and state.get("last_sent"):
+        try:
+            recent = (today - dt.date.fromisoformat(state["last_sent"])).days < 7
+        except ValueError:
+            recent = False
 
     if a.dry_run:
         print("\n" + text)
         return 1 if (agree_status == "breach" or
                      (share_status == "breach" and SHARE_FATAL)) else 0
 
-    if same_day and not a.force:
-        print("  (already alerted today for this exact set of breaches)")
+    if recent and not a.force:
+        print("  (already alerted for this exact set of breaches within 7 days)")
     else:
         ok, _ = cxnotify.deliver(text,
                                  "AI complaint validation — drift alert "
