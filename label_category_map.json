@@ -1,0 +1,550 @@
+{
+ "Absorbs Too much Water": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Adhesive/ Residue Stuck": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Arrived - Rolling/Compressed Issue/Not Expanding": {
+  "category_id": 1,
+  "category": "Transportation"
+ },
+ "Arrived Damaged": {
+  "category_id": 1,
+  "category": "Transportation"
+ },
+ "Arrived Missing Item": {
+  "category_id": 1,
+  "category": "Transportation"
+ },
+ "Arrived Missing Oil Tray": {
+  "category_id": 1,
+  "category": "Transportation"
+ },
+ "Arrived Used/Open Seal": {
+  "category_id": 1,
+  "category": "Transportation"
+ },
+ "Arrived late": {
+  "category_id": 1,
+  "category": "Transportation"
+ },
+ "Arrived: Missing Power Cord": {
+  "category_id": 1,
+  "category": "Transportation"
+ },
+ "Attracts Dust": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Blinking": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Broken Knob": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Bubbles": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Burn": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Button Not Working/Stuck": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Canopy Broken": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Cap Broken": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Carafe Damaged After Use": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Carafe Not Removable": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Carafe Too Easily Removable": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Carrying Bag Damaged/Torn": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Caused Damage to Chair, Furniture, etc.": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Causes Pain / Discomfort Over Time": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Cheap/Flimsy": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Color Transfer": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Condensation/Water falling": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Cover Difficult Remove/Put On": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Cracked/Damaged": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "DISCONTINUED": {
+  "category_id": 8,
+  "category": "Vague Non Value Added"
+ },
+ "Damaged after Washing/Drying": {
+  "category_id": 12,
+  "category": "Instruction"
+ },
+ "Decorative Cover/Nozzle NOT Removable": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Didnt like Color": {
+  "category_id": 7,
+  "category": "User Preference"
+ },
+ "Difficult to Assemble/Set up": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Difficult to Maintain/Clean": {
+  "category_id": 7,
+  "category": "User Preference"
+ },
+ "Difficult to Refill": {
+  "category_id": 7,
+  "category": "User Preference"
+ },
+ "Difficult to Use": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Discoloration/Spots": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Dislikes Material": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Does not Deodorize/Remove Odor": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Doesnt Dry Items": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Doesnt Fit": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Doesnt Help/Fix Issue (Medical or Preference)": {
+  "category_id": 6,
+  "category": "Not As Described"
+ },
+ "Doesnt Like Shape/Design": {
+  "category_id": 7,
+  "category": "User Preference"
+ },
+ "Doesnt Stick": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Doesnt Work With Door Type": {
+  "category_id": 6,
+  "category": "Not As Described"
+ },
+ "Doesnt Work on Induction Hob/Stove": {
+  "category_id": 6,
+  "category": "Not As Described"
+ },
+ "Edges fraying/Stitching loose/Holes": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Expected Massaging Capabilities": {
+  "category_id": 6,
+  "category": "Not As Described"
+ },
+ "Expected a Warm Mist Unit": {
+  "category_id": 6,
+  "category": "Not As Described"
+ },
+ "Flammable": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Flattening": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Hand Burnt during Use": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Handle / Grip Issues": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Hard to Store or Travel With": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Itchy": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Knob Not Working/Stuck": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Leaking": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Lid Issue": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Lifetime Guarantee": {
+  "category_id": 12,
+  "category": "Instruction"
+ },
+ "Lifted Toilet Seat Too High": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Magnets not functioning properly": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Melted": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Memory Foam Damage": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Minimal output": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Missing Nozzle": {
+  "category_id": 9,
+  "category": "Missing Items"
+ },
+ "Missing Rubber Washer": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Missing T-Adaptor": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Mold or White Dust": {
+  "category_id": 12,
+  "category": "Instruction"
+ },
+ "No Heat": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "No Hot Water Line": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "No Mist": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Noisy": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Not Adjustable": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Not Cooling": {
+  "category_id": 6,
+  "category": "Not As Described"
+ },
+ "Not Dispensing": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Not Electric/Heated": {
+  "category_id": 6,
+  "category": "Not As Described"
+ },
+ "Not Needed/Unwanted": {
+  "category_id": 7,
+  "category": "User Preference"
+ },
+ "Not Opening/Closing Properly": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Not Soundproof": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Not Waterproof": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Not Windproof": {
+  "category_id": 6,
+  "category": "Not As Described"
+ },
+ "Not as Advertised/Misleading": {
+  "category_id": 6,
+  "category": "Not as Described"
+ },
+ "Not as Expected": {
+  "category_id": 6,
+  "category": "Not as Described"
+ },
+ "Pilling": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Plate Fell Off": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Plunger Assembly": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Poor Aim / Misaligned Spray": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Poor Battery Life": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Poor Design": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Poor Instructions": {
+  "category_id": 12,
+  "category": "Instruction"
+ },
+ "Poor Insulation": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Product Not Received/Delivered": {
+  "category_id": 1,
+  "category": "Transportation"
+ },
+ "Property Damage": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Received Incorrect Color/Item/Size": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Review Deletion": {
+  "category_id": 13,
+  "category": "Review Deletion"
+ },
+ "Ribs Broken": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Rust/Corrosion": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Sharp": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Sharp Zipper/Seat Damage": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Sheds": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Shock": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Sits too forward": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Slippery/ Moves too much": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Smell/Odor": {
+  "category_id": 5,
+  "category": "Quality"
+ },
+ "Smelly": {
+  "category_id": 7,
+  "category": "User Preference"
+ },
+ "Smoke": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Spark": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Stain/Caused Damage": {
+  "category_id": 11,
+  "category": "High Risk"
+ },
+ "Sticky": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Stopped Working/Not Functioning Properly": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Strap / Fastener Damage": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Strap Too Long": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Strap Too Short": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Stuck/Melted Oil Tray after Use": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Suction Cup Broken Off": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Too Big": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Too Firm": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Too Heavy": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Too Hot": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Too Loose": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Too Short": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Too Small": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Too Soft": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Too Tall": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Too Thick": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Too Thin": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Too Tight": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Uncomfortable": {
+  "category_id": 8,
+  "category": "Vague Non Value Added"
+ },
+ "Unsupportive": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Unsupportive - Shape Issue": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Vague Complaint": {
+  "category_id": 8,
+  "category": "Vague Non Value Added"
+ },
+ "Velcro Damage": {
+  "category_id": 10,
+  "category": "Material"
+ },
+ "Velcro Issue": {
+  "category_id": 2,
+  "category": "Damage"
+ },
+ "Water Pressure Too High": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Water Pressure Too Low": {
+  "category_id": 3,
+  "category": "Function"
+ },
+ "Waterline/Hose Too Short": {
+  "category_id": 4,
+  "category": "Size"
+ },
+ "Weak Performance / Ineffective": {
+  "category_id": 3,
+  "category": "Function"
+ }
+}
